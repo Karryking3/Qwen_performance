@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Qwen4-35B-A3B · 128K 纯P性能优化与 PR 索引</title>
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+  <meta name="theme-color" content="#167567">
+  <meta name="description" content="Ascend950DT 上 Qwen4-35B-A3B (W4A8C8 · MXFP8) 128K 纯 P 优化关键进展、分类 PR 索引与实测验收报告。">
+  <link rel="stylesheet" href="./assets/style.css">
+</head>
+<body>
+<main>
+  <header>
+    <div class="eyebrow">QWEN4-35B-A3B · W4A8C8 (MXFP8) · 128K PURE-P OPTIMIZATION</div>
+    <h1>量化每毫秒，<span>突破 1.8× RAW。</span></h1>
+    <p class="lead">记录 Ascend950DT（CANN 9.3.0.P253）上 Qwen4-35B-A3B 128K 纯 P 优化的完整演进。所有改动按优化模块拆分为可审阅的 Pull Request，严格区分 <code>H0</code>（16,451.72 tok/s）与现场起点 <code>B8</code>（Union GBSA C8，24,060.31 tok/s）双基线口径。</p>
+    <nav class="top-nav">
+      <a href="https://github.com/Karryking3/Qwen_performance" target="_blank" rel="noopener">GitHub 仓库 ↗</a>
+      <a href="https://github.com/Karryking3/Qwen_performance/pulls?q=is%3Apr" target="_blank" rel="noopener">全部 PR ↗</a>
+      <a href="./pages/overview.html">端到端总览 →</a>
+      <a href="./pages/gbsa-direct-elf-c8.html">Direct-ELF C8 →</a>
+      <a href="./pages/triton-and-tgr.html">Triton &amp; TGR →</a>
+      <a href="./catalog.json">目录 JSON</a>
+    </nav>
+  </header>
+
+  <section class="kpi-grid" aria-label="核心验收指标">
+    <div class="kpi-card highlight">
+      <div class="label">官方 1P1D 饱和 RAW (131072→1, c=16)</div>
+      <div class="value">29,645.38</div>
+      <div class="sub">tok/s · 1.8020× H0 (+80.20%) · +23.21% vs B8</div>
+    </div>
+    <div class="kpi-card perf">
+      <div class="label">目标门槛与耗时窗口</div>
+      <div class="value">70.74 s</div>
+      <div class="sub">16 请求 · 门槛 ≤ 70.82 s (29,613.10 tok/s)</div>
+    </div>
+    <div class="kpi-card">
+      <div class="label">SLO 平均 TTFT (rr=0.20)</div>
+      <div class="value">10.28 s</div>
+      <div class="sub">门槛 &lt; 15 s · min 5.01 s · 16/16 成功</div>
+    </div>
+    <div class="kpi-card">
+      <div class="label">精度与 Prefix Cache 隔离</div>
+      <div class="value">5/5 · 5/5</div>
+      <div class="sub">GSM8K / 128K NIAH · 内外命中 0.0 / 0.0</div>
+    </div>
+  </section>
+
+  <section class="chart-panel" aria-label="官方 1P1D RAW 吞吐演进曲线">
+    <h2>官方 1P1D <code>ais_bench</code> RAW 吞吐演进（tok/s）</h2>
+    <p class="note">全部为无 <code>--profiler-config</code> 正式 1P1D Coordinator 实测（<code>131072→1, c=16, rr=0, --no-enable-prefix-caching</code>）。虚线为 <code>1.8× H0 = 29,613.10 tok/s</code> 目标线。</p>
+    <svg viewBox="0 0 880 265" role="img" aria-label="吞吐从 H0 16451 提升至 ALL19_DENSE 29645 tok/s">
+      <g stroke="currentColor" stroke-opacity="0.13" stroke-width="1">
+        <line x1="65" y1="215" x2="850" y2="215"/>
+        <line x1="65" y1="168" x2="850" y2="168"/>
+        <line x1="65" y1="121" x2="850" y2="121"/>
+        <line x1="65" y1="74" x2="850" y2="74"/>
+        <line x1="65" y1="27" x2="850" y2="27"/>
+      </g>
+      <g fill="currentColor" fill-opacity="0.55" font-size="11" font-family="ui-monospace,Consolas,monospace" text-anchor="end">
+        <text x="58" y="219">15k</text>
+        <text x="58" y="172">19k</text>
+        <text x="58" y="125">23k</text>
+        <text x="58" y="78">27k</text>
+        <text x="58" y="31">31k</text>
+      </g>
+      <!-- Target 29613.10: y = 215 - (29613.1-15000)/16000*188 = 43.3 -->
+      <line x1="65" y1="43.3" x2="850" y2="43.3" stroke="#8050a1" stroke-width="1.6" stroke-dasharray="6 5"/>
+      <text x="846" y="37" fill="#8050a1" font-size="11" font-family="ui-monospace,Consolas,monospace" text-anchor="end">1.8× Target · 29,613.10</text>
+      <!-- Bars: H0(16452)->197.9, B8(24060)->108.5, ALL14(28770)->53.2, ALL17(29394)->45.9, M4(29519)->44.4, POOL8(29586)->43.6, DENSE(29645)->42.9 -->
+      <g>
+        <rect x="88"  y="197.9" width="70" height="17.1" rx="4" fill="#6b7280" fill-opacity="0.55"/>
+        <rect x="198" y="108.5" width="70" height="106.5" rx="4" fill="#1b5c98" fill-opacity="0.78"/>
+        <rect x="308" y="53.2"  width="70" height="161.8" rx="4" fill="#1b5c98"/>
+        <rect x="418" y="45.9"  width="70" height="169.1" rx="4" fill="#a45b18" fill-opacity="0.85"/>
+        <rect x="528" y="44.4"  width="70" height="170.6" rx="4" fill="#a45b18"/>
+        <rect x="638" y="43.6"  width="70" height="171.4" rx="4" fill="#8050a1" fill-opacity="0.85"/>
+        <rect x="748" y="42.9"  width="70" height="172.1" rx="4" fill="#167567"/>
+      </g>
+      <g fill="currentColor" font-size="11" font-family="ui-monospace,Consolas,monospace" text-anchor="middle" font-weight="600">
+        <text x="123" y="191">16,452</text>
+        <text x="233" y="101">24,060</text>
+        <text x="343" y="47">28,770</text>
+        <text x="453" y="39">29,394</text>
+        <text x="563" y="25">29,519</text>
+        <text x="673" y="39">29,586</text>
+        <text x="783" y="25" fill="#167567">29,645 ✓</text>
+      </g>
+      <g fill="currentColor" fill-opacity="0.65" font-size="11" text-anchor="middle">
+        <text x="123" y="236">H0 历史</text>
+        <text x="233" y="236">B8 基线</text>
+        <text x="343" y="236">ALL14</text>
+        <text x="453" y="236">ALL17</text>
+        <text x="563" y="236">ALL17+M4</text>
+        <text x="673" y="236">ALL18</text>
+        <text x="783" y="236" font-weight="700">ALL19_DENSE</text>
+      </g>
+      <g fill="currentColor" fill-opacity="0.45" font-size="10" text-anchor="middle">
+        <text x="123" y="251">1.000×</text>
+        <text x="233" y="251">Union C8</text>
+        <text x="343" y="251">+19.58%</text>
+        <text x="453" y="251">clean</text>
+        <text x="563" y="251">GDN M4</text>
+        <text x="673" y="251">POOL8</text>
+        <text x="783" y="251">+23.21%</text>
+      </g>
+    </svg>
+  </section>
+
+  <div class="category-filters" role="group" aria-label="按分类筛选优化卡片">
+    <button type="button" data-category-filter="all" aria-pressed="true">全部 <small>0</small></button>
+    <button type="button" data-category-filter="performance" aria-pressed="false">性能总览 <small>0</small></button>
+    <button type="button" data-category-filter="kernel" aria-pressed="false">Direct-ELF C8 <small>0</small></button>
+    <button type="button" data-category-filter="ops" aria-pressed="false">ops-transformer <small>0</small></button>
+    <button type="button" data-category-filter="triton" aria-pressed="false">Triton 热路径 <small>0</small></button>
+    <button type="button" data-category-filter="harness" aria-pressed="false">压测与站点 <small>0</small></button>
+  </div>
+
+  <div class="filter">
+    <label class="search-box">
+      <span>搜索优化项、算子、环境变量或 PR</span>
+      <input id="search" type="search" placeholder="例如：SHADOW_SLAB、SPLIT_DENSE、TGR、v8d、PR #3…" autocomplete="off">
+    </label>
+    <div id="count"></div>
+    <button type="button" id="clear-filters" hidden>重置筛选</button>
+  </div>
+
+  <section id="items">
+    <h2 class="section-heading">优化专题与 Pull Request 卡片 <small>每个分类独立可回溯</small></h2>
+    <p class="section-note">点击标题查看交互式讲解页，点击 PR 徽章直达 GitHub diff 与提交说明。</p>
+
+    <article class="card" data-category="performance" data-search="端到端进展总览 验收记分牌 h0 b8 all14 all17 all18 all19_dense 29645.38 raw slo ttft sha-256 消融 dual_write v8e chunk11_f16">
+      <div class="item-meta">
+        <span class="category-label">性能总览 · End-to-End</span>
+        <div class="tags"><span>1P1D RAW</span><span>W4A8C8</span><span>MXFP8</span><span>SLO</span><span>SHA-256</span></div>
+      </div>
+      <h3><a href="./pages/overview.html">端到端进展总览与最终验收记分牌（H0 → B8 → ALL19_DENSE）</a></h3>
+      <p>完整梳理从历史 <code>H0</code>（16,451.72 tok/s）、现场 Union GBSA C8 基线 <code>B8</code>（24,060.31 tok/s）到终版 <code>ALL19_DENSE</code>（<strong>29,645.3822 tok/s</strong>）的每一轮里程碑、SLO 时延、精度门禁、淘汰实验（<code>DUAL_WRITE</code> / <code>v8e_noksg</code> / <code>chunk11_f16</code>）与全部活跃产物的 SHA-256。</p>
+      <div class="card-actions">
+        <a href="./pages/overview.html">打开总览报告 →</a>
+        <span class="gain-badge">+80.20% vs H0 / +23.21% vs B8</span>
+      </div>
+    </article>
+
+    <article class="card" data-category="kernel" data-search="pr #1 direct-elf union gbsa c8 v8d_noksg mt44_dks_v2_chunk11 shadow_slab direct_kscale kkvv-nz mxfp8 奇数层 bank 冲突">
+      <div class="item-meta">
+        <span class="category-label">Direct-ELF C8 · PR #1</span>
+        <div class="tags"><span>Union GBSA</span><span>MXFP8 C8</span><span>v8d_noksg</span><span>MT=44</span><span>SHADOW_SLAB</span></div>
+      </div>
+      <h3><a href="./pages/gbsa-direct-elf-c8.html">Direct-ELF Union GBSA C8 三段核链与 SHADOW_SLAB 冲突消除</a></h3>
+      <p>在不修改 <code>ops-transformer</code> 主线的前提下，以独立 ELF 旁路实现 Stage 1（KKVV-NZ KV Write）、Stage 2（AIV Device Union Meta <code>v8d_noksg</code>，<code>38.98 → 26.14 ms</code>）与 Stage 4（<code>mt44_dks_v2_chunk11</code>，<code>643.14 → 603.72 ms</code>）；叠加 <code>SHADOW_SLAB=1</code> 压平奇数层 HBM/L2 冲突（约 <code>-100.18 ms/req</code>）。</p>
+      <div class="card-actions">
+        <a href="./pages/gbsa-direct-elf-c8.html">查看核链拆解 →</a>
+        <a class="pr-badge" href="https://github.com/Karryking3/Qwen_performance/pull/1" target="_blank" rel="noopener">PR #1 · feat/gbsa-direct-elf-c8 ↗</a>
+        <span class="gain-badge">≈ -150+ ms/req</span>
+      </div>
+    </article>
+
+    <article class="card" data-category="ops" data-search="pr #2 ops-transformer tgr text_gated_residual p2-s3 pipelined mtask 64 v0_combine barrier unitflag q4_hc_fused_v2">
+      <div class="item-meta">
+        <span class="category-label">ops-transformer · PR #2</span>
+        <div class="tags"><span>TGR</span><span>text_gated_residual</span><span>P2-S3</span><span>arch35</span><span>OPP 隔离包</span></div>
+      </div>
+      <h3><a href="./pages/triton-and-tgr.html#tgr">ops-transformer 唯一修改算子：TGR (text_gated_residual) P2-S3 Pipelined</a></h3>
+      <p>本轮唯一基于 <code>ops-transformer</code> 源码改写并编入隔离 OPP 包（<code>/opt/qwen4-p2s3-pipe</code>）的算子：完成 <code>mtask=64</code> 核间均衡、<code>barrier / unitflag</code> 同步精简以及 <code>v0_combine</code> 流水线融合，框架侧通过 <code>q4_hc_fused_v2.py</code> 承接。</p>
+      <div class="card-actions">
+        <a href="./pages/triton-and-tgr.html#tgr">查看 TGR 说明 →</a>
+        <a class="pr-badge" href="https://github.com/Karryking3/Qwen_performance/pull/2" target="_blank" rel="noopener">PR #2 · feat/ops-transformer-tgr-p2s3 ↗</a>
+      </div>
+    </article>
+
+    <article class="card" data-category="triton" data-search="pr #3 triton split_qkv_rmsnorm_mrope q4_split_dense dense_w2 56核常驻 连续读 11.54 ms 29645.38">
+      <div class="item-meta">
+        <span class="category-label">Triton 热路径 · PR #3</span>
+        <div class="tags"><span>Q4_SPLIT_DENSE</span><span>56 核常驻</span><span>bit_eq=True</span><span>impeller</span></div>
+      </div>
+      <h3><a href="./pages/triton-and-tgr.html#split-dense">split_qkv_rmsnorm_mrope 56 核常驻连续读（临门一脚 -11.54 ms/req）</a></h3>
+      <p>通过 9 档变体 NPU AB/BA 对照选出最优 <code>dense_w2</code>：56 核常驻循环（运行时 <code>N</code> 避免 8191/8192 重编）+ 权重复用 + 单次 8192 元素 BF16 连续读（<code>num_warps=2</code>），从 <code>198.34 → 132.77 µs/call</code>（<strong>-11.54 ms/req</strong>，逐位 <code>0.000e+00</code>），推动 <code>ALL18_POOL8</code> 直接过线。</p>
+      <div class="card-actions">
+        <a href="./pages/triton-and-tgr.html#split-dense">查看 9 档对比 →</a>
+        <a class="pr-badge" href="https://github.com/Karryking3/Qwen_performance/pull/3" target="_blank" rel="noopener">PR #3 · feat/triton-split-qkv-dense ↗</a>
+        <span class="gain-badge">-11.54 ms/req · 1.49×</span>
+      </div>
+    </article>
+
+    <article class="card" data-category="triton" data-search="pr #4 triton hotpath gdn qsa pool8 ple moe gate z2d indexer rope q4_index_rows q4_lookup_rows q4_gdn_overwrite q4_gdn_m4 q4_gate_rows q4_z_pair">
+      <div class="item-meta">
+        <span class="category-label">Triton 热路径 · PR #4</span>
+        <div class="tags"><span>Q4_INDEX_ROWS=4</span><span>Q4_GDN_M4</span><span>Q4_POOL8</span><span>PLE</span><span>MoE Gate</span><span>Z2D</span></div>
+      </div>
+      <h3><a href="./pages/triton-and-tgr.html#cluster">GDN / QSA POOL8 / PLE / MoE Gate / Z2D / Indexer RoPE 热路径集群</a></h3>
+      <p>收纳多轮热更新的 6 大主干 Triton 优化：Indexer RoPE 4 行分块（<strong>-19.26 ms</strong>）、PLE 查表 4 行（<strong>-10.74 ms</strong>）、GDN 全行覆写免清零 + <code>M=4</code>（<strong>-14.22 ms</strong> &amp; <code>+125.3 tok/s</code>）、MoE Gate 4 行（<strong>-7.17 ms</strong>）、Z2D 两行合并（<strong>-5.01 ms</strong>）及 QSA <code>POOL8</code>（<code>+66.98 tok/s</code>）。</p>
+      <div class="card-actions">
+        <a href="./pages/triton-and-tgr.html#cluster">查看分项收益 →</a>
+        <a class="pr-badge" href="https://github.com/Karryking3/Qwen_performance/pull/4" target="_blank" rel="noopener">PR #4 · feat/triton-hotpath-cluster ↗</a>
+        <span class="gain-badge">累计 ≈ -56+ ms</span>
+      </div>
+    </article>
+
+    <article class="card" data-category="harness" data-search="pr #5 github pages html 交互站 压测脚本 coordinator_all11 bench_all11 producer_r2s2b_all19_dense_clean_c3 profiler 残留">
+      <div class="item-meta">
+        <span class="category-label">压测与站点 · PR #5</span>
+        <div class="tags"><span>GitHub Pages</span><span>ais_bench</span><span>Coordinator</span><span>脱敏脚本</span></div>
+      </div>
+      <h3><a href="https://github.com/Karryking3/Qwen_performance/tree/main/scripts" target="_blank" rel="noopener">交互式进展报告站与脱敏 1P1D 评测脚本归档</a></h3>
+      <p>包含本 GitHub Pages 静态站点（深浅色自适应、URL 同步筛选、SVG 演进图）与全部脱敏后的启动、Coordinator（<code>worker_metaserver_base_port=12300</code> 端口隔离）和 <code>ais_bench</code> 脚本，并记录移除 <code>--profiler-config</code> 残留开销的关键排障。</p>
+      <div class="card-actions">
+        <a href="https://github.com/Karryking3/Qwen_performance/tree/main/scripts" target="_blank" rel="noopener">浏览 scripts/ ↗</a>
+        <a class="pr-badge" href="https://github.com/Karryking3/Qwen_performance/pull/5" target="_blank" rel="noopener">PR #5 · feat/github-pages-progress-site ↗</a>
+      </div>
+    </article>
+  </section>
+
+  <section id="pr-index">
+    <h2 class="section-heading">Pull Request 总索引 <small>5 个独立分类 PR，已全部合并至 <code>main</code></small></h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>PR</th><th>分支</th><th>分类</th><th>核心改动与实测收益</th><th>精度/状态</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><a class="pr-badge" href="https://github.com/Karryking3/Qwen_performance/pull/1" target="_blank" rel="noopener">#1 ↗</a></td>
+            <td><code>feat/gbsa-direct-elf-c8</code></td>
+            <td>Direct-ELF C8</td>
+            <td><code>v8d_noksg</code> + <code>mt44_dks_v2_chunk11</code> + <code>SHADOW_SLAB=1</code>（≈ <code>-150+ ms/req</code>）</td>
+            <td>Merged · 5/5</td>
+          </tr>
+          <tr>
+            <td><a class="pr-badge" href="https://github.com/Karryking3/Qwen_performance/pull/2" target="_blank" rel="noopener">#2 ↗</a></td>
+            <td><code>feat/ops-transformer-tgr-p2s3</code></td>
+            <td>ops-transformer</td>
+            <td><code>mhc/text_gated_residual</code> P2-S3 pipelined（唯一修改的 ops-transformer 算子）</td>
+            <td>Merged · 5/5</td>
+          </tr>
+          <tr>
+            <td><a class="pr-badge" href="https://github.com/Karryking3/Qwen_performance/pull/3" target="_blank" rel="noopener">#3 ↗</a></td>
+            <td><code>feat/triton-split-qkv-dense</code></td>
+            <td>Triton 热路径</td>
+            <td><code>Q4_SPLIT_DENSE=1</code> 56 核常驻连续读（<code>-11.54 ms/req</code>，过线临门一脚）</td>
+            <td>Merged · bit_eq</td>
+          </tr>
+          <tr>
+            <td><a class="pr-badge" href="https://github.com/Karryking3/Qwen_performance/pull/4" target="_blank" rel="noopener">#4 ↗</a></td>
+            <td><code>feat/triton-hotpath-cluster</code></td>
+            <td>Triton 热路径</td>
+            <td>GDN M4/免清零、QSA <code>POOL8</code>、Indexer RoPE、PLE、Gate、Z2D 集群</td>
+            <td>Merged · 5/5</td>
+          </tr>
+          <tr>
+            <td><a class="pr-badge" href="https://github.com/Karryking3/Qwen_performance/pull/5" target="_blank" rel="noopener">#5 ↗</a></td>
+            <td><code>feat/github-pages-progress-site</code></td>
+            <td>压测与站点</td>
+            <td>本 GitHub Pages 交互站 + 脱敏 1P1D 启动/评测脚本</td>
+            <td>Merged · Live</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <div class="callout warn">
+    <strong>透明口径说明：</strong>① 量化口径全程为 <strong>W4A8C8（MXFP8）</strong>，未降至 C4；② <code>+80.20%（1.802×）</code> 为相对历史基线 <code>H0</code>（16,451.72 tok/s），相对已接入原厂 Union GBSA C8 的现场起点 <code>B8</code>（24,060.31 tok/s）本轮净提升为 <strong>+23.21%</strong>；③ 前期同进程连续第二轮饱和压测观察到约 <code>+230 ms/req</code> 平移回落（疑似 <code>vLLM scheduler.py:3589</code> 延迟释放逆序归还 + <code>block_pool.py:837–843</code> 头插导致的块表逆序），可作后续生产稳态化的独立 Follow-up。
+  </div>
+
+  <p id="empty" hidden>没有匹配的优化项，试试其他关键字或点击“重置筛选”。</p>
+</main>
+<footer>
+  <div class="foot-inner">
+    <span>Qwen4-35B-A3B · 128K Pure-P Performance · Ascend950DT (CANN 9.3.0.P253)</span>
+    <span>页面风格参考 code-explainers · 所有脚本与路径均已脱敏，不含二进制与内网凭证</span>
+  </div>
+</footer>
+<script>
+const search = document.getElementById('search');
+const cards = [...document.querySelectorAll('#items article.card')];
+const buttons = [...document.querySelectorAll('[data-category-filter]')];
+const allowed = buttons.map(b => b.dataset.categoryFilter);
+let category = 'all';
+
+for (const b of buttons) {
+  const key = b.dataset.categoryFilter;
+  b.querySelector('small').textContent = cards.filter(c => key === 'all' || c.dataset.category === key).length;
+}
+
+function applyFilter(sync = true) {
+  const q = search.value.trim().toLowerCase();
+  let shown = 0;
+  for (const c of cards) {
+    const okCat = category === 'all' || c.dataset.category === category;
+    const okQ = !q || (c.dataset.search + ' ' + c.textContent).toLowerCase().includes(q);
+    c.hidden = !(okCat && okQ);
+    if (!c.hidden) shown++;
+  }
+  document.getElementById('count').textContent = `${shown} / ${cards.length} 个专题`;
+  document.getElementById('items').hidden = !shown;
+  document.getElementById('empty').hidden = Boolean(shown);
+  document.getElementById('clear-filters').hidden = category === 'all' && !q;
+  buttons.forEach(b => b.setAttribute('aria-pressed', String(b.dataset.categoryFilter === category)));
+  if (sync) {
+    const url = new URL(location.href);
+    if (category === 'all') url.searchParams.delete('category'); else url.searchParams.set('category', category);
+    if (q) url.searchParams.set('q', search.value.trim()); else url.searchParams.delete('q');
+    try { history.replaceState(null, '', url); } catch {}
+  }
+}
+
+function restore() {
+  const sp = new URL(location.href).searchParams;
+  category = allowed.includes(sp.get('category')) ? sp.get('category') : 'all';
+  search.value = sp.get('q') || '';
+  applyFilter(false);
+}
+
+search.addEventListener('input', () => applyFilter());
+buttons.forEach(b => b.addEventListener('click', () => { category = b.dataset.categoryFilter; applyFilter(); }));
+document.getElementById('clear-filters').addEventListener('click', () => {
+  category = 'all'; search.value = ''; applyFilter(); search.focus();
+});
+window.addEventListener('popstate', restore);
+restore();
+</script>
+</body>
+</html>

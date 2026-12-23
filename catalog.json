@@ -1,0 +1,90 @@
+{
+  "version": 1,
+  "project": "Qwen4-35B-A3B · 128K Pure-P Optimization (W4A8C8 · MXFP8)",
+  "hardware": "Ascend950DT (28 AIC / 56 AIV, 1650 MHz), CANN 9.3.0.P253",
+  "target": {
+    "h0_tok_s": 16451.723,
+    "b8_tok_s": 24060.3135,
+    "target_1p8x_tok_s": 29613.1014,
+    "achieved_raw_tok_s": 29645.3822,
+    "speedup_vs_h0": 1.802,
+    "gain_vs_b8_pct": 23.21,
+    "slo_rr020_avg_ttft_ms": 10276.0,
+    "gsm8k": "5/5",
+    "niah_128k": "5/5",
+    "prefix_cache_hits": 0.0
+  },
+  "prs": [
+    {
+      "number": 1,
+      "branch": "feat/gbsa-direct-elf-c8",
+      "category": "kernel",
+      "title": "Direct-ELF Union GBSA C8 核链 (v8d_noksg + mt44_dks_v2_chunk11 + SHADOW_SLAB)",
+      "url": "https://github.com/Karryking3/Qwen_performance/pull/1",
+      "path": "optimizations/01-gbsa-direct-elf-c8/"
+    },
+    {
+      "number": 2,
+      "branch": "feat/ops-transformer-tgr-p2s3",
+      "category": "ops",
+      "title": "ops-transformer TGR (text_gated_residual) P2-S3 pipelined 融合优化",
+      "url": "https://github.com/Karryking3/Qwen_performance/pull/2",
+      "path": "optimizations/02-ops-transformer-tgr-p2s3/"
+    },
+    {
+      "number": 3,
+      "branch": "feat/triton-split-qkv-dense",
+      "category": "triton",
+      "title": "split_qkv_rmsnorm_mrope 56 核常驻连续读 (Q4_SPLIT_DENSE=1, -11.54 ms/req)",
+      "url": "https://github.com/Karryking3/Qwen_performance/pull/3",
+      "path": "optimizations/03-triton-split-qkv-dense/"
+    },
+    {
+      "number": 4,
+      "branch": "feat/triton-hotpath-cluster",
+      "category": "triton",
+      "title": "GDN / QSA POOL8 / PLE / MoE Gate / Z2D / Indexer RoPE 热路径集群",
+      "url": "https://github.com/Karryking3/Qwen_performance/pull/4",
+      "path": "optimizations/04-triton-hotpath-cluster/"
+    },
+    {
+      "number": 5,
+      "branch": "feat/github-pages-progress-site",
+      "category": "harness",
+      "title": "交互式进展站 (GitHub Pages) 与脱敏 1P1D 评测脚本归档",
+      "url": "https://github.com/Karryking3/Qwen_performance/pull/5",
+      "path": "index.html"
+    }
+  ],
+  "items": [
+    {
+      "slug": "overview",
+      "category": "performance",
+      "title": "端到端进展总览与验收记分牌 (H0 → B8 → ALL19_DENSE)",
+      "summary": "从 H0 16,451.72 与 B8 24,060.31 推进至官方 1P1D RAW 29,645.3822 tok/s（1.802× H0 / +23.21% vs B8），收录全部消融、淘汰项与 SHA-256 指纹。",
+      "href": "./pages/overview.html",
+      "updated": "2026-12-23",
+      "tags": ["1P1D RAW", "W4A8C8", "MXFP8", "SLO", "SHA-256"]
+    },
+    {
+      "slug": "gbsa-direct-elf-c8",
+      "category": "kernel",
+      "title": "Direct-ELF Union GBSA C8 核链与 SHADOW_SLAB 冲突消除",
+      "summary": "Device 侧 AIV Union Meta (v8d_noksg) + KKVV-NZ Direct-KScale (mt44_dks_v2_chunk11) + SHADOW_SLAB=1 压平奇数层 Bank 冲突（-100 ms/req）。",
+      "href": "./pages/gbsa-direct-elf-c8.html",
+      "pr": 1,
+      "updated": "2026-12-23",
+      "tags": ["Direct-ELF", "Union GBSA", "MXFP8 C8", "SHADOW_SLAB", "MT=44"]
+    },
+    {
+      "slug": "triton-and-tgr",
+      "category": "triton",
+      "title": "Q4_SPLIT_DENSE、Triton 热路径集群与 TGR P2-S3 融合",
+      "summary": "split_qkv_rmsnorm_mrope 56 核常驻连续读（-11.54 ms/req）、GDN/QSA/PLE/Gate/Z2D 集群优化，以及 ops-transformer 唯一修改算子 TGR。",
+      "href": "./pages/triton-and-tgr.html",
+      "pr": 3,
+      "updated": "2026-12-23",
+      "tags": ["Triton", "Q4_SPLIT_DENSE", "Q4_POOL8", "GDN", "TGR"]
+    }
+  ]
+}
