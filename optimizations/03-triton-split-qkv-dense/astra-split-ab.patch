@@ -1,0 +1,106 @@
+diff --git a/tools/q4_r34/diagnose.py b/tools/q4_r34/diagnose.py
+new file mode 100644
+index 000000000..9b728865b
+--- /dev/null
++++ b/tools/q4_r34/diagnose.py
+@@ -0,0 +1,100 @@
++"""CPU dispatch checks by default. Isolated NPU worker only: diagnose.py --npu [w1 w2 w4 reuse dense]."""
++import ast
++import os
++import sys
++from pathlib import Path
++from types import SimpleNamespace as NS
++from unittest.mock import patch
++
++
++def cpu():
++    root = Path(__file__).resolve().parents[2] / "vllm_ascend"
++
++    def guard(file, flag):
++        tree = ast.parse((root/file).read_text())
++        pred, = [node.test for node in ast.walk(tree) if isinstance(node, ast.If) and flag in ast.unparse(node.test)]
++        return compile(ast.Expression(pred), file, "eval")
++
++    boundary = guard("models/qwen4_exp/qsa.py", "Q4_QSA_BOUNDARY")
++    pack = guard("ops/triton/qwen4_exp/qsa.py", "Q4_PACK8")
++    split = guard("ops/triton/linearnorm/split_qkv_rmsnorm_mrope.py", "Q4_SPLIT_DIRECT")
++    with patch.dict(os.environ, Q4_QSA_BOUNDARY="1", Q4_PACK8="1", Q4_SPLIT_DIRECT="1"):
++        for n in (30, 8191, 8192):
++            for b in (1, 2, 16):
++                args = dict(os=os, fp8_quantized=True, pcp_context=None, self=NS(compress_ratio=4),
++                            num_tokens=n, raw_metadata=NS(query_start_loc=NS(numel=lambda: b+1)),
++                            block_topk=512, compress_ratio=4, sequence_lengths=NS(numel=lambda: b),
++                            block_indices=NS(shape=(n, 512), stride=lambda i: 1), out=NS(stride=lambda i: 1),
++                            packed=NS(is_contiguous=lambda: True) if n > 30 else None,
++                            has_gate=True, q_bias=None, k_bias=None, num_q_heads=16, num_kv_heads=2,
++                            head_size=256, rope_dim=64, qkv=NS(dtype="bf16"), torch=NS(bfloat16="bf16"))
++                assert eval(boundary, args) == eval(pack, args) == (n > 30 and b == 1)
++                assert eval(split, args) == (n > 30)
++                rows = [i for pid in range(56) for i in range(pid, n, 56)]
++                assert sorted(rows) == list(range(n))
++    print("9 shape/batch cases passed: boundary + pack single request only, direct split may run mixed")
++
++
++if __name__ == "__main__":
++    cpu()
++    if "--npu" not in sys.argv:
++        sys.exit(0)
++    import torch
++    import torch_npu  # noqa: F401
++    from vllm.triton_utils import tl, triton
++    from vllm_ascend.ops.triton.linearnorm import split_qkv_rmsnorm_mrope as mod
++    from vllm_ascend.ops.triton.linearnorm.split_qkv_rmsnorm_mrope import _q4_rotate
++    from vllm_ascend.ops.triton.triton_utils import extract_slice
++    import check
++
++    @triton.jit
++    def persistent(X, WQ, WK, C, Q, K, V, G, EPS: tl.constexpr, N: tl.constexpr, DENSE: tl.constexpr):
++        d = tl.arange(0, 256)
++        qh = tl.arange(0, 16)
++        kh = tl.arange(0, 2)
++        lane = tl.arange(0, 32)
++        wq = (tl.load(WQ + d).to(tl.float32) + 1.0).to(WQ.dtype.element_ty)
++        wk = (tl.load(WK + d).to(tl.float32) + 1.0).to(WK.dtype.element_ty)
++        for t in range(tl.program_id(0), N, 56):
++            row = X + t * 9216
++            if DENSE:
++                pair = tl.load(row + tl.arange(0, 8192)).reshape(16, 512)
++                q = extract_slice(pair, offsets=(0, 0), sizes=(16, 256), strides=(1, 1)).to(tl.float32)
++                gate = extract_slice(pair, offsets=(0, 256), sizes=(16, 256), strides=(1, 1))
++            else:
++                qoff = qh[:, None] * 512 + d[None, :]
++                q = tl.load(row + qoff).to(tl.float32)
++                gate = tl.load(row + qoff + 256)
++            koff = kh[:, None] * 256 + d[None, :]
++            k = tl.load(row + 8192 + koff).to(tl.float32)
++            v = tl.load(row + 8704 + koff)
++            c = tl.load(C + t * 64 + lane).to(tl.float32)
++            s = tl.load(C + t * 64 + lane + 32).to(tl.float32)
++            qdst = t * 4096 + qh[:, None] * 256 + d[None, :]
++            tl.store(G + qdst, gate)
++            tl.store(V + t * 512 + koff, v)
++            tl.store(Q + qdst, _q4_rotate(q, wq, c, s, 16, EPS))
++            tl.store(K + t * 512 + koff, _q4_rotate(k, wk, c, s, 2, EPS))
++
++    check.torch = torch
++    torch.manual_seed(34)
++    for n in (8191, 8192):
++        x, w, k, c = check.rand(n, 9216), check.rand(256), check.rand(256), check.rand(n, 64)
++        pos = torch.arange(n, device="npu")
++        os.environ["Q4_SPLIT_DIRECT"] = "0"
++
++        def run(mode):
++            if mode == "orig":
++                return mod.triton_split_qkv_rmsnorm_mrope(x, w, k, c, 16, 2, 256, 1e-6, [11, 11, 10],
++                                                          True, rope_dim=64, has_gate=True, positions=pos)
++            out = tuple(x.new_empty((n, width)) for width in (4096, 512, 512, 4096))
++            if mode in ("reuse", "dense"):
++                persistent[(56,)](x, w, k, c, *out, 1e-6, n, mode == "dense", num_warps=1)
++            else:
++                assert mode in ("w1", "w2", "w4")
++                mod._q4_split_direct[(n,)](x, w, k, c, *out, 1e-6, num_warps=int(mode[1]))
++            return out
++
++        with patch.object(mod, "prepared_rows", lambda *args: c):
++            for mode in sys.argv[2:] or ("w1", "w2", "w4", "reuse", "dense"):
++                check.compare(run, "orig", mode, 160, n)
