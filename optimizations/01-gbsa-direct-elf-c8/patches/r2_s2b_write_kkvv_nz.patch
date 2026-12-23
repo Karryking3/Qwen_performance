@@ -1,0 +1,161 @@
+--- a/kimi_qsa_mxfp8_write.asc
++++ b/kimi_qsa_mxfp8_write.asc
+@@ -221,20 +221,23 @@
+     }
+ }
+ 
+-extern "C" __global__ __aicore__ void qsa_mxfp8_kv_write_kernel(
++__aicore__ inline void qsa_mxfp8_kv_write_impl(
+     GM_ADDR key_gm, GM_ADDR value_gm, GM_ADDR vrecip_gm,
+     GM_ADDR kcache_gm, GM_ADDR vcache_gm, GM_ADDR scache_gm,
++    GM_ADDR kkvv_slab_gm,
+     GM_ADDR slots_gm,
+     uint64_t num_tokens, uint64_t capacity,
+     uint64_t k_page_stride, uint64_t v_page_stride, uint64_t s_page_stride,
++    uint64_t kkvv_page_stride,
+     uint64_t flags)
+ {
+-    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
+ #ifdef __DAV_VEC__
+     uint32_t bid = GetBlockIdx();
+     if (num_tokens == 0) return;
+ 
+-    bool is_hnd = (flags & 1ULL) != 0;
++    bool is_kkvv_only = (flags & 32ULL) != 0;
++    bool is_dual = (kkvv_slab_gm != nullptr) && ((flags & 64ULL) != 0);
++    bool is_hnd = ((flags & 1ULL) != 0) || is_kkvv_only;
+     bool slots_i64 = (flags & 2ULL) != 0;
+     bool kv_fp16 = (flags & 4ULL) != 0;
+     uint32_t v_dtype = (uint32_t)((flags >> 3) & 3ULL);  // 0 bf16, 1 fp16, 2 f32
+@@ -292,10 +295,13 @@
+     GlobalTensor<uint16_t> g_key, g_val;
+     g_key.SetGlobalBuffer((__gm__ uint16_t*)key_gm);
+     g_val.SetGlobalBuffer((__gm__ uint16_t*)value_gm);
+-    GlobalTensor<uint8_t> g_kcache, g_vcache, g_scache;
++    GlobalTensor<uint8_t> g_kcache, g_vcache, g_scache, g_kkvv;
+     g_kcache.SetGlobalBuffer((__gm__ uint8_t*)kcache_gm);
+     g_vcache.SetGlobalBuffer((__gm__ uint8_t*)vcache_gm);
+     g_scache.SetGlobalBuffer((__gm__ uint8_t*)scache_gm);
++    if (is_dual) {
++        g_kkvv.SetGlobalBuffer((__gm__ uint8_t*)kkvv_slab_gm);
++    }
+ 
+     uint64_t num_tiles = (end - begin + TILE_TOKENS - 1) / TILE_TOKENS;
+     SetFlag<HardEvent::V_MTE2>(0);
+@@ -433,27 +439,59 @@
+             uint64_t k_base = page * k_page_stride;
+             uint64_t v_base = page * v_page_stride;
+             uint64_t s_base = page * s_page_stride;
+-            if (!is_hnd) {
+-                uint64_t off = k_base + (uint64_t)tin0 * 512ULL;
+-                DataCopy(g_kcache[off], t_kout[ri * 512], len * 512);
+-                off = v_base + (uint64_t)tin0 * 512ULL;
+-                DataCopy(g_vcache[off], t_vout[ri * 512], len * 512);
+-                DataCopyExtParams sp(1, 16, 0, 0, 0);
+-                for (uint32_t u = ri; u < ri + len; ++u) {
+-                    uint64_t tin = (uint64_t)(slot_buf[u] & (PAGE_TOKENS - 1));
+-                    DataCopyPad(g_scache[s_base + tin * 16ULL], t_scale[u * 32], sp);
+-                }
+-            } else {
++            if (is_kkvv_only) {
++                DataCopyParams stripe_cp((uint16_t)len, 1, 7, 0);
+                 DataCopyExtParams sp(1, 8, 0, 0, 0);
+                 for (uint32_t h = 0; h < 2; ++h) {
+-                    uint64_t off = k_base + ((uint64_t)h * PAGE_TOKENS + tin0) * 256ULL;
+-                    DataCopy(g_kcache[off], t_kout[(h * cnt + ri) * 256], len * 256);
+-                    off = v_base + ((uint64_t)h * PAGE_TOKENS + tin0) * 256ULL;
+-                    DataCopy(g_vcache[off], t_vout[(h * cnt + ri) * 256], len * 256);
++                    uint64_t h_base = k_base + (uint64_t)h * 65536ULL + (uint64_t)tin0 * 32ULL;
++                    for (uint32_t st = 0; st < 8; ++st) {
++                        uint32_t ub_off = (h * cnt + ri) * 256 + st * 32;
++                        DataCopy(g_kcache[h_base + (uint64_t)st * 4096ULL], t_kout[ub_off], stripe_cp);
++                        DataCopy(g_kcache[h_base + (uint64_t)(8 + st) * 4096ULL], t_vout[ub_off], stripe_cp);
++                    }
+                     for (uint32_t u = ri; u < ri + len; ++u) {
+                         uint64_t tin = (uint64_t)(slot_buf[u] & (PAGE_TOKENS - 1));
+                         DataCopyPad(g_scache[s_base + ((uint64_t)h * PAGE_TOKENS + tin) * 8ULL],
+                                     t_scale[(h * cnt + u) * 32], sp);
++                    }
++                }
++            } else {
++                // 1. Standard native KV cache write (NHD or HND/BLHNC) for native decode & 1P1D B8 D
++                if (!is_hnd) {
++                    uint64_t off = k_base + (uint64_t)tin0 * 512ULL;
++                    DataCopy(g_kcache[off], t_kout[ri * 512], len * 512);
++                    off = v_base + (uint64_t)tin0 * 512ULL;
++                    DataCopy(g_vcache[off], t_vout[ri * 512], len * 512);
++                    DataCopyExtParams sp(1, 16, 0, 0, 0);
++                    for (uint32_t u = ri; u < ri + len; ++u) {
++                        uint64_t tin = (uint64_t)(slot_buf[u] & (PAGE_TOKENS - 1));
++                        DataCopyPad(g_scache[s_base + tin * 16ULL], t_scale[u * 32], sp);
++                    }
++                } else {
++                    DataCopyExtParams sp(1, 8, 0, 0, 0);
++                    for (uint32_t h = 0; h < 2; ++h) {
++                        uint64_t off = k_base + ((uint64_t)h * PAGE_TOKENS + tin0) * 256ULL;
++                        DataCopy(g_kcache[off], t_kout[(h * cnt + ri) * 256], len * 256);
++                        off = v_base + ((uint64_t)h * PAGE_TOKENS + tin0) * 256ULL;
++                        DataCopy(g_vcache[off], t_vout[(h * cnt + ri) * 256], len * 256);
++                        for (uint32_t u = ri; u < ri + len; ++u) {
++                            uint64_t tin = (uint64_t)(slot_buf[u] & (PAGE_TOKENS - 1));
++                            DataCopyPad(g_scache[s_base + ((uint64_t)h * PAGE_TOKENS + tin) * 8ULL],
++                                        t_scale[(h * cnt + u) * 32], sp);
++                        }
++                    }
++                }
++                // 2. Option A fused shadow KKVV-NZ write from the same UB buffers (zero re-quantization!)
++                if (is_dual) {
++                    DataCopyParams stripe_cp((uint16_t)len, 1, is_hnd ? (uint16_t)7 : (uint16_t)15, 0);
++                    uint64_t kkvv_base = page * kkvv_page_stride;
++                    for (uint32_t h = 0; h < 2; ++h) {
++                        uint64_t h_base = kkvv_base + (uint64_t)h * 65536ULL + (uint64_t)tin0 * 32ULL;
++                        for (uint32_t st = 0; st < 8; ++st) {
++                            uint32_t ub_off = (is_hnd ? (h * cnt + ri) : (ri * 2 + h)) * 256 + st * 32;
++                            DataCopy(g_kkvv[h_base + (uint64_t)st * 4096ULL], t_kout[ub_off], stripe_cp);
++                            DataCopy(g_kkvv[h_base + (uint64_t)(8 + st) * 4096ULL], t_vout[ub_off], stripe_cp);
++                        }
+                     }
+                 }
+             }
+@@ -466,3 +504,41 @@
+     WaitFlag<HardEvent::MTE3_V>(1);
+ #endif
+ }
++
++extern "C" __global__ __aicore__ void qsa_mxfp8_kv_write_kernel(
++    GM_ADDR key_gm, GM_ADDR value_gm, GM_ADDR vrecip_gm,
++    GM_ADDR kcache_gm, GM_ADDR vcache_gm, GM_ADDR scache_gm,
++    GM_ADDR slots_gm,
++    uint64_t num_tokens, uint64_t capacity,
++    uint64_t k_page_stride, uint64_t v_page_stride, uint64_t s_page_stride,
++    uint64_t flags)
++{
++    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
++    qsa_mxfp8_kv_write_impl(
++        key_gm, value_gm, vrecip_gm,
++        kcache_gm, vcache_gm, scache_gm,
++        nullptr, slots_gm,
++        num_tokens, capacity,
++        k_page_stride, v_page_stride, s_page_stride,
++        0ULL, flags);
++}
++
++extern "C" __global__ __aicore__ void qsa_mxfp8_kv_write_dual_kernel(
++    GM_ADDR key_gm, GM_ADDR value_gm, GM_ADDR vrecip_gm,
++    GM_ADDR kcache_gm, GM_ADDR vcache_gm, GM_ADDR scache_gm,
++    GM_ADDR kkvv_slab_gm,
++    GM_ADDR slots_gm,
++    uint64_t num_tokens, uint64_t capacity,
++    uint64_t k_page_stride, uint64_t v_page_stride, uint64_t s_page_stride,
++    uint64_t kkvv_page_stride,
++    uint64_t flags)
++{
++    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
++    qsa_mxfp8_kv_write_impl(
++        key_gm, value_gm, vrecip_gm,
++        kcache_gm, vcache_gm, scache_gm,
++        kkvv_slab_gm, slots_gm,
++        num_tokens, capacity,
++        k_page_stride, v_page_stride, s_page_stride,
++        kkvv_page_stride, flags | 64ULL);
++}

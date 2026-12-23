@@ -1,0 +1,402 @@
+--- a/manual_attn_peak_88p43_full16.py
++++ b/manual_attn_peak_88p43_full16.py
+@@ -29,6 +29,75 @@
+     int32_t nblk = (int32_t)((dsc >> 48) & 0xff) + 1;
+     tl_gm2ub_nz(kb_base, kb_off + dst_off, kv_base, src_off, nblk);
+   }
++}
++__aicore__ inline void tl_gm2ub_ks(__ubuf__ void* dst, int64_t dst_off, __gm__ void* src, int64_t src_off, int32_t nblk) {
++  asc_copy_gm2ub_align((__ubuf__ uint8_t*)dst + dst_off, ((__gm__ uint8_t*)src) + src_off,
++                       1U, (uint32_t)(nblk * 32), 0, 0, 0,
++                       static_cast<asc_load_l2_cache_mode>(0), 0ULL, 0U);
++}
++__aicore__ inline void tl_load_tile_nz_ks(__ubuf__ void* kb_base, int64_t kb_off,
++                                          __ubuf__ void* ks_base, int64_t ks_off,
++                                          __gm__ void* kv_base, __gm__ void* kscale_base,
++                                          __ubuf__ void* meta_base, __ubuf__ void* cnt_base,
++                                          int32_t tile, int32_t hk) {
++  if (tile < 0 || tile >= __MAXTILES__) return;
++  __ubuf__ int32_t* cnt = (__ubuf__ int32_t*)cnt_base;
++  __ubuf__ int64_t* meta = (__ubuf__ int64_t*)meta_base;
++  int32_t npc = cnt[tile];
++  if (npc > __NBH__) npc = __NBH__;
++  __ubuf__ int64_t* mp = meta + (int64_t)tile * __NBH__;
++  int64_t hk_byte_off = (int64_t)hk * 65536LL;
++  for (int32_t i = 0; i < npc; ++i) {
++    int64_t dsc = mp[i];
++    int64_t raw_off = dsc & 0xffffffffLL;
++    int64_t src_off = raw_off + hk_byte_off;
++    int32_t dst_off = (int32_t)((dsc >> 32) & 0xffff);
++    int32_t nblk = (int32_t)((dsc >> 48) & 0xff) + 1;
++    tl_gm2ub_nz(kb_base, kb_off + dst_off, kv_base, src_off, nblk);
++    int64_t pg = raw_off >> ((__HKV__ == 2) ? 17 : 16);
++    int32_t blk = (int32_t)((raw_off >> 7) & 31);
++    int64_t ks_src_off = (pg * (int64_t)__HKV__ + (int64_t)hk) * 1024LL + (int64_t)blk * 32LL;
++    tl_gm2ub_ks(ks_base, ks_off + (dst_off >> 2), kscale_base, ks_src_off, nblk);
++  }
++}
++__aicore__ inline void tl_ks_loaded_set(int32_t s) {
++  if (s == 0) { asc_sync_notify(PIPE_MTE2, PIPE_MTE3, static_cast<event_t>(0)); asc_sync_notify(PIPE_MTE2, PIPE_V, static_cast<event_t>(0)); }
++  else if (s == 1) { asc_sync_notify(PIPE_MTE2, PIPE_MTE3, static_cast<event_t>(1)); asc_sync_notify(PIPE_MTE2, PIPE_V, static_cast<event_t>(1)); }
++  else if (s == 2) { asc_sync_notify(PIPE_MTE2, PIPE_MTE3, static_cast<event_t>(2)); asc_sync_notify(PIPE_MTE2, PIPE_V, static_cast<event_t>(2)); }
++  else { asc_sync_notify(PIPE_MTE2, PIPE_MTE3, static_cast<event_t>(3)); asc_sync_notify(PIPE_MTE2, PIPE_V, static_cast<event_t>(3)); }
++}
++__simd_vf__ inline void tl_ks_transpose_vf(__ubuf__ void* ks_base, int32_t ks_off_bytes) {
++  __ubuf__ bfloat16_t* p = (__ubuf__ bfloat16_t*)((__ubuf__ uint8_t*)ks_base + ks_off_bytes);
++  simd_inst::mem_bar(VST_VLD);
++  vector_bool all16 = asc_create_mask_b16(PAT_ALL);
++  auto x = simd_inst::vlds_norm<bfloat16_t>(p, 0);
++  auto y = simd_inst::vlds_norm<bfloat16_t>(p + 128, 0);
++  auto p0 = simd_inst::vintlv(x, y);
++  auto p1 = simd_inst::vintlv(p0.v0, p0.v1);
++  auto p2 = simd_inst::vintlv(p1.v0, p1.v1);
++  auto p3 = simd_inst::vintlv(p2.v0, p2.v1);
++  auto p4 = simd_inst::vintlv(p3.v0, p3.v1);
++  auto p5 = simd_inst::vintlv(p4.v0, p4.v1);
++  simd_inst::vsts_norm(p5.v0, p, 0, all16);
++  simd_inst::vsts_norm(p5.v1, p + 128, 0, all16);
++  simd_inst::mem_bar(VST_VLD);
++}
++__aicore__ inline void tl_push_ks_half(__cbuf__ void* ks_l1, int32_t dst_off_bytes,
++                                       __ubuf__ void* ks_ub, int32_t ub_off_bytes,
++                                       int32_t s) {
++  if (s == 0) asc_sync_wait(PIPE_MTE2, PIPE_V, static_cast<event_t>(0));
++  else if (s == 1) asc_sync_wait(PIPE_MTE2, PIPE_V, static_cast<event_t>(1));
++  else if (s == 2) asc_sync_wait(PIPE_MTE2, PIPE_V, static_cast<event_t>(2));
++  else asc_sync_wait(PIPE_MTE2, PIPE_V, static_cast<event_t>(3));
++  tl_ks_transpose_vf(ks_ub, ub_off_bytes);
++  asc_sync_notify(PIPE_V, PIPE_MTE3, static_cast<event_t>(3));
++  asc_sync_wait(PIPE_V, PIPE_MTE3, static_cast<event_t>(3));
++  __cbuf__ uint8_t* d = (__cbuf__ uint8_t*)ks_l1 + dst_off_bytes;
++  __ubuf__ uint8_t* u = (__ubuf__ uint8_t*)ks_ub + ub_off_bytes;
++  asc_copy_ub2l1(d + 0,   u + 0,  (uint16_t)4, (uint16_t)1, (uint16_t)3, (uint16_t)0);
++  asc_copy_ub2l1(d + 128, u + 32, (uint16_t)4, (uint16_t)1, (uint16_t)3, (uint16_t)0);
++  asc_copy_ub2l1(d + 256, u + 64, (uint16_t)4, (uint16_t)1, (uint16_t)3, (uint16_t)0);
++  asc_copy_ub2l1(d + 384, u + 96, (uint16_t)4, (uint16_t)1, (uint16_t)3, (uint16_t)0);
+ }
+ __aicore__ inline void tl_ub2l1_kv_half(__cbuf__ void* dst, int32_t dst_off_bytes, __ubuf__ void* src,
+                                         int32_t src_off_bytes, int32_t stripes, int32_t rows, int32_t dst_rows) {
+@@ -172,7 +241,7 @@
+   auto zero = simd_inst::vdup<float>(0.0f, all32, MODE_ZEROING);
+   vector_bool bf16mask = asc_create_mask_b16(PAT_ALL);
+   for (int32_t q = 0; q < __G__ / 2; ++q) {
+-    auto msrc = simd_inst::vlds_norm<bfloat16_t>(M + q * __MAXTOK__, 0);
++    auto msrc = simd_inst::vlds_norm<bfloat16_t>(M + q * __MASK_STRIDE__, 0);
+     auto lo = simd_inst::vcvt<float>(msrc, bf16mask, PART_EVEN, MODE_ZEROING);
+     auto hi = simd_inst::vcvt<float>(msrc, bf16mask, PART_ODD, MODE_ZEROING);
+     auto mpair = simd_inst::vintlv(lo, hi);
+@@ -274,7 +343,7 @@
+ }
+ '''
+ 
+-def make_kernel(*, Tq, G, Hq, Hkv, HPB, D, NT, PAGES, NG, MAXTILES, PROGS=32):
++def make_kernel(*, Tq, G, Hq, Hkv, HPB, D, NT, PAGES, NG, MAXTILES, PROGS=32, DIRECT_KSCALE=False):
+     NB = NT // 4
+     NBH = NB // 2
+     M = G * HPB
+@@ -285,10 +354,19 @@
+     TILES_PER_PAGE = 128 // 4
+     SF = D // 64
+     KB_BYTES = NBH * 2048
++    KS_BYTES = (NT // 2) * SF * 2
++    KS_SLOTS = 6 if DIRECT_KSCALE else 2
++    KSG_SHAPE = (PAGES, Hkv, 128, SF) if DIRECT_KSCALE else (NG, Hkv, MAXTOK, SF)
++    MASK_DOUBLE_BUF = (MAXTILES > 24)
++    MASK_CHUNK_T = 11 if (MAXTILES % 11 == 0) else (4 if (MAXTILES % 4 == 0) else 1)
++    MASK_CHUNK_TOK = MASK_CHUNK_T * NT
++    MASK_STRIDE = MASK_CHUNK_TOK if MASK_DOUBLE_BUF else MAXTOK
+     helper_code = (HELPER_TMPL.replace("__M__", str(M)).replace("__D__", str(D))
+                    .replace("__NT__", str(NT)).replace("__SF__", str(SF))
+                    .replace("__ROWS__", str(ROWS)).replace("__HPB__", str(HPB))
+-                   .replace("__MAXTOK__", str(MAXTOK)).replace("__G__", str(G)).replace("__NBH__", str(NBH)))
++                   .replace("__MAXTOK__", str(MAXTOK)).replace("__MASK_STRIDE__", str(MASK_STRIDE))
++                   .replace("__G__", str(G)).replace("__NBH__", str(NBH))
++                   .replace("__HKV__", str(Hkv)).replace("__MAXTILES__", str(MAXTILES)))
+ 
+     @tilelang.jit(target="ascend", out_idx=[11], pass_configs={tilelang.PassConfigKey.TL_ENABLE_AUTO_SCHEDULE: False})
+     def mk():
+@@ -297,7 +375,7 @@
+             Q2: T.Tensor((Tq * Hq, D), "float8_e4m3fn"),
+             QSG: T.Tensor((NG, Hkv, M, SF), "uint16"),
+             KV: T.Tensor((PAGES, Hkv, TILES_PER_PAGE, 2048), "uint8"),
+-            KSG: T.Tensor((NG, Hkv, MAXTOK, SF), "uint16"),
++            KSG: T.Tensor(KSG_SHAPE, "uint16"),
+             MASK: T.Tensor((NG, G, MAXTOK), "bfloat16"),
+             PIECES: T.Tensor((NG, 2, MAXTILES, NBH), "int64"),
+             PIECE_CNT: T.Tensor((NG, 2, MAXTILES), "int32"),
+@@ -311,7 +389,7 @@
+                 T.import_source(helper_code)
+                 q_l1 = T.alloc_l1((M, D), "float8_e4m3fn")
+                 qs_l1 = T.alloc_l1((M, SF), "uint16")
+-                ks_l1 = T.alloc_l1((2, NT, SF), "uint16")
++                ks_l1 = T.alloc_l1((KS_SLOTS, NT, SF), "uint16")
+                 kv_l1_k = T.alloc_l1((6, NT, D), "float8_e4m3fn")
+                 kv_l1_v = T.alloc_l1((6, NT, D), "float8_e4m3fn")
+                 p_l1 = T.alloc_l1((2, M, NT), "float8_e4m3fn")
+@@ -319,6 +397,7 @@
+                 pv_l0c = T.alloc_l0c((M, D), "float32")
+                 # UB per AIV
+                 kb = T.alloc_shared((4, NBH, 2048), "uint8")
++                ks_ub = T.alloc_shared((4, NT // 2, SF), "uint16") if DIRECT_KSCALE else None
+                 S_ub0 = T.alloc_shared((ROWS, NT), "float32")
+                 S_ub1 = T.alloc_shared((ROWS, NT), "float32")
+                 O_tmp0 = T.alloc_shared((ROWS, D), "float32")
+@@ -328,7 +407,7 @@
+                 O_cast = T.view(O_ub, (ROWS * 2, D), dtype="bfloat16")
+                 p_row = T.alloc_shared(((ROWS + 2) * NT,), "uint8")
+                 p_nz = T.alloc_shared(((ROWS + 1) * NT,), "uint8")
+-                mask_ub = T.alloc_shared((G // 2, MAXTOK), "bfloat16")
++                mask_ub = T.alloc_shared((2, G // 2, MASK_CHUNK_TOK), "bfloat16") if MASK_DOUBLE_BUF else T.alloc_shared((G // 2, MAXTOK), "bfloat16")
+                 m_ub = T.alloc_shared((64,), "float32")
+                 l_ub = T.alloc_shared((64,), "float32")
+                 alpha_ub0 = T.alloc_shared((64,), "float32")
+@@ -341,8 +420,9 @@
+                 cnt_ub = T.alloc_shared((MAXTILES,), "int32")
+ 
+                 with T.Cube():
+-                    T.ascend_set_flag("MTE1_MTE2", 0)
+-                    T.ascend_set_flag("MTE1_MTE2", 1)
++                    if not DIRECT_KSCALE:
++                        T.ascend_set_flag("MTE1_MTE2", 0)
++                        T.ascend_set_flag("MTE1_MTE2", 1)
+                     T.ascend_set_flag("MTE1_MTE2", 2)
+                     T.ascend_set_flag("M_MTE1", 2)
+                     T.ascend_set_flag("FIX_M", 0)
+@@ -367,46 +447,51 @@
+                                                      T.Cast("int64", (g * Hkv + hk) * M * SF * 2)))
+                             T.ascend_set_flag("MTE2_MTE1", 2)
+                             T.ascend_wait_flag("MTE2_MTE1", 2)
+-                            # prefetch KSG tile0 into slot0
+-                            T.ascend_wait_flag("MTE1_MTE2", 0)
+-                            T.evaluate(T.call_extern("handle", "tl_load_ksg", T.access_ptr(ks_l1, "w"), 0,
+-                                                     T.access_ptr(KSG, "r"),
+-                                                     T.Cast("int64", (g * Hkv + hk) * MAXTOK * SF * 2)))
+-                            T.ascend_set_flag("MTE2_MTE1", 0)
++                            if not DIRECT_KSCALE:
++                                # prefetch KSG tile0 into slot0
++                                T.ascend_wait_flag("MTE1_MTE2", 0)
++                                T.evaluate(T.call_extern("handle", "tl_load_ksg", T.access_ptr(ks_l1, "w"), 0,
++                                                         T.access_ptr(KSG, "r"),
++                                                         T.Cast("int64", (g * Hkv + hk) * MAXTOK * SF * 2)))
++                                T.ascend_set_flag("MTE2_MTE1", 0)
+                             for ti in T.serial(ntiles):
+                                 T.assume(ti >= 0)
+                                 T.assume(ti < MAXTILES)
+                                 slot4 = ti % 6
+                                 slot2 = ti % 2
+-                                # prefetch next KSG
+-                                if ti + 1 < ntiles:
+-                                    T.assume(ti + 1 < MAXTILES)
++                                if not DIRECT_KSCALE:
++                                    # prefetch next KSG
++                                    if ti + 1 < ntiles:
++                                        T.assume(ti + 1 < MAXTILES)
++                                        if slot2 == 0:
++                                            T.ascend_wait_flag("MTE1_MTE2", 1)
++                                            T.evaluate(T.call_extern("handle", "tl_load_ksg", T.access_ptr(ks_l1, "w"), 1,
++                                                                     T.access_ptr(KSG, "r"),
++                                                                     T.Cast("int64", ((g * Hkv + hk) * MAXTOK + (ti + 1) * NT) * SF * 2)))
++                                            T.ascend_set_flag("MTE2_MTE1", 1)
++                                        else:
++                                            T.ascend_wait_flag("MTE1_MTE2", 0)
++                                            T.evaluate(T.call_extern("handle", "tl_load_ksg", T.access_ptr(ks_l1, "w"), 0,
++                                                                     T.access_ptr(KSG, "r"),
++                                                                     T.Cast("int64", ((g * Hkv + hk) * MAXTOK + (ti + 1) * NT) * SF * 2)))
++                                            T.ascend_set_flag("MTE2_MTE1", 0)
++                                T.evaluate(T.call_extern("handle", "tl_kv_wait", slot4))
++                                if not DIRECT_KSCALE:
+                                     if slot2 == 0:
+-                                        T.ascend_wait_flag("MTE1_MTE2", 1)
+-                                        T.evaluate(T.call_extern("handle", "tl_load_ksg", T.access_ptr(ks_l1, "w"), 1,
+-                                                                 T.access_ptr(KSG, "r"),
+-                                                                 T.Cast("int64", ((g * Hkv + hk) * MAXTOK + (ti + 1) * NT) * SF * 2)))
+-                                        T.ascend_set_flag("MTE2_MTE1", 1)
++                                        T.ascend_wait_flag("MTE2_MTE1", 0)
+                                     else:
+-                                        T.ascend_wait_flag("MTE1_MTE2", 0)
+-                                        T.evaluate(T.call_extern("handle", "tl_load_ksg", T.access_ptr(ks_l1, "w"), 0,
+-                                                                 T.access_ptr(KSG, "r"),
+-                                                                 T.Cast("int64", ((g * Hkv + hk) * MAXTOK + (ti + 1) * NT) * SF * 2)))
+-                                        T.ascend_set_flag("MTE2_MTE1", 0)
+-                                T.evaluate(T.call_extern("handle", "tl_kv_wait", slot4))
+-                                if slot2 == 0:
+-                                    T.ascend_wait_flag("MTE2_MTE1", 0)
+-                                else:
+-                                    T.ascend_wait_flag("MTE2_MTE1", 1)
++                                        T.ascend_wait_flag("MTE2_MTE1", 1)
+                                 T.ascend_wait_flag("FIX_M", 0)
+                                 T.evaluate(T.call_extern("handle", "tl_qk_gemm",
+                                                          T.access_ptr(qk_l0c, "w"), T.access_ptr(q_l1, "r"),
+                                                          T.access_ptr(kv_l1_k, "r"), slot4,
+-                                                         T.access_ptr(qs_l1, "r"), T.access_ptr(ks_l1, "r"), slot2))
+-                                if slot2 == 0:
+-                                    T.ascend_set_flag("MTE1_MTE2", 0)
+-                                else:
+-                                    T.ascend_set_flag("MTE1_MTE2", 1)
++                                                         T.access_ptr(qs_l1, "r"), T.access_ptr(ks_l1, "r"),
++                                                         slot4 if DIRECT_KSCALE else slot2))
++                                if not DIRECT_KSCALE:
++                                    if slot2 == 0:
++                                        T.ascend_set_flag("MTE1_MTE2", 0)
++                                    else:
++                                        T.ascend_set_flag("MTE1_MTE2", 1)
+                                 T.ascend_set_flag("M_FIX", 0)
+                                 if ti >= 2:
+                                     T.evaluate(T.call_extern("handle", "tl_aic_wait_sfree", slot2))
+@@ -493,9 +578,16 @@
+                             T.copy(PIECE_CNT[g, sid, 0:MAXTILES], cnt_ub)
+                             T.evaluate(T.call_extern("handle", "tl_meta_notify"))
+                             T.evaluate(T.call_extern("handle", "tl_meta_wait"))
+-                            # preload full mask for task
+-                            T.copy(MASK[g, sid * (G // 2) : (sid + 1) * (G // 2), 0:MAXTOK], mask_ub)
+-                            T.ascend_set_flag("MTE2_V", 4)
++                            # preload mask: full task (MT<=24) or 2x4-tile chunk double-buffer (MT>24, 4KB UB, 4x fewer DMAs!)
++                            if MASK_DOUBLE_BUF:
++                                T.copy(MASK[g, sid * (G // 2) : (sid + 1) * (G // 2), 0:MASK_CHUNK_TOK], mask_ub[0, 0 : G // 2, 0:MASK_CHUNK_TOK])
++                                T.evaluate(T.call_extern("handle", "tl_mask_loaded_set", 0))
++                                if ntiles > MASK_CHUNK_T:
++                                    T.copy(MASK[g, sid * (G // 2) : (sid + 1) * (G // 2), MASK_CHUNK_TOK : 2 * MASK_CHUNK_TOK], mask_ub[1, 0 : G // 2, 0:MASK_CHUNK_TOK])
++                                    T.evaluate(T.call_extern("handle", "tl_mask_loaded_set", 1))
++                            else:
++                                T.copy(MASK[g, sid * (G // 2) : (sid + 1) * (G // 2), 0:MAXTOK], mask_ub)
++                                T.ascend_set_flag("MTE2_V", 4)
+                             with T.SimdVF():
+                                 T.simd.mem_bar("VST_VLD")
+                                 all32 = T.simd.pset(32)
+@@ -516,11 +608,19 @@
+                                 if k < ntiles:
+                                     T.assume(k < MAXTILES)
+                                     T.evaluate(T.call_extern("handle", "tl_kb_free_wait", k))
+-                                    T.evaluate(T.call_extern("handle", "tl_load_tile_nz",
+-                                                             T.access_ptr(kb, "w"), T.Cast("int64", k * KB_BYTES),
+-                                                             T.access_ptr(KV, "r"), T.access_ptr(meta_ub, "r"),
+-                                                             T.access_ptr(cnt_ub, "r"), k, hk * 65536))
+-                                    T.evaluate(T.call_extern("handle", "tl_kb_loaded_set", k))
++                                    if DIRECT_KSCALE:
++                                        T.evaluate(T.call_extern("handle", "tl_load_tile_nz_ks",
++                                                                 T.access_ptr(kb, "w"), T.Cast("int64", k * KB_BYTES),
++                                                                 T.access_ptr(ks_ub, "w"), T.Cast("int64", k * KS_BYTES),
++                                                                 T.access_ptr(KV, "r"), T.access_ptr(KSG, "r"),
++                                                                 T.access_ptr(meta_ub, "r"), T.access_ptr(cnt_ub, "r"), k, hk))
++                                        T.evaluate(T.call_extern("handle", "tl_ks_loaded_set", k))
++                                    else:
++                                        T.evaluate(T.call_extern("handle", "tl_load_tile_nz",
++                                                                 T.access_ptr(kb, "w"), T.Cast("int64", k * KB_BYTES),
++                                                                 T.access_ptr(KV, "r"), T.access_ptr(meta_ub, "r"),
++                                                                 T.access_ptr(cnt_ub, "r"), k, hk * 65536))
++                                        T.evaluate(T.call_extern("handle", "tl_kb_loaded_set", k))
+                             # push initial tiles 0 and 1
+                             for k in T.unroll(2):
+                                 if k < ntiles:
+@@ -531,32 +631,57 @@
+                                     T.evaluate(T.call_extern("handle", "tl_ub2l1_kv_half",
+                                                              T.access_ptr(kv_l1_v, "w"), k * NT * D + sid * (NT // 2) * 32,
+                                                              T.access_ptr(kb, "r"), k * KB_BYTES + 8 * (NT // 2) * 32, D // 32, NT // 2, NT))
++                                    if DIRECT_KSCALE:
++                                        T.evaluate(T.call_extern("handle", "tl_push_ks_half",
++                                                                 T.access_ptr(ks_l1, "w"), k * NT * SF * 2 + sid * KS_BYTES,
++                                                                 T.access_ptr(ks_ub, "rw"), k * KS_BYTES, k))
+                                     T.evaluate(T.call_extern("handle", "tl_kb_free_set", k))
+                                     T.evaluate(T.call_extern("handle", "tl_kv_arrive", k))
+                                     if k + 4 < ntiles:
+                                         T.assume(k + 4 < MAXTILES)
+                                         T.evaluate(T.call_extern("handle", "tl_kb_free_wait", k))
+-                                        T.evaluate(T.call_extern("handle", "tl_load_tile_nz",
+-                                                                 T.access_ptr(kb, "w"), T.Cast("int64", k * KB_BYTES),
+-                                                                 T.access_ptr(KV, "r"), T.access_ptr(meta_ub, "r"),
+-                                                                 T.access_ptr(cnt_ub, "r"), k + 4, hk * 65536))
+-                                        T.evaluate(T.call_extern("handle", "tl_kb_loaded_set", k))
+-                            T.ascend_wait_flag("MTE2_V", 4)
++                                        if DIRECT_KSCALE:
++                                            T.evaluate(T.call_extern("handle", "tl_load_tile_nz_ks",
++                                                                     T.access_ptr(kb, "w"), T.Cast("int64", k * KB_BYTES),
++                                                                     T.access_ptr(ks_ub, "w"), T.Cast("int64", k * KS_BYTES),
++                                                                     T.access_ptr(KV, "r"), T.access_ptr(KSG, "r"),
++                                                                     T.access_ptr(meta_ub, "r"), T.access_ptr(cnt_ub, "r"), k + 4, hk))
++                                            T.evaluate(T.call_extern("handle", "tl_ks_loaded_set", k))
++                                        else:
++                                            T.evaluate(T.call_extern("handle", "tl_load_tile_nz",
++                                                                     T.access_ptr(kb, "w"), T.Cast("int64", k * KB_BYTES),
++                                                                     T.access_ptr(KV, "r"), T.access_ptr(meta_ub, "r"),
++                                                                     T.access_ptr(cnt_ub, "r"), k + 4, hk * 65536))
++                                            T.evaluate(T.call_extern("handle", "tl_kb_loaded_set", k))
++                            if not MASK_DOUBLE_BUF:
++                                T.ascend_wait_flag("MTE2_V", 4)
+                             for ti in T.serial(ntiles):
+                                 T.assume(ti >= 0)
+                                 T.assume(ti < MAXTILES)
+                                 slot2 = ti % 2
+                                 slot3 = ti % 3
+                                 T.ascend_wait_flag("MTE3_V", 2)
++                                m_chunk = ti // MASK_CHUNK_T
++                                m_slot = m_chunk % 2
++                                m_in = ti % MASK_CHUNK_T
++                                if MASK_DOUBLE_BUF and (m_in == 0):
++                                    T.evaluate(T.call_extern("handle", "tl_mask_loaded_wait", m_slot))
+                                 T.evaluate(T.call_extern("handle", "tl_aiv_wait_sready", slot2))
+                                 T.evaluate(T.call_extern("handle", "tl_softmax_vf",
+                                                          T.access_ptr(S_ub0, "rw"), T.access_ptr(S_ub1, "rw"), slot2,
+-                                                         T.access_ptr(mask_ub, "r"), ti * NT,
++                                                         T.access_ptr(mask_ub, "r"), (m_slot * (G // 2) * MASK_CHUNK_TOK + m_in * NT) if MASK_DOUBLE_BUF else (ti * NT),
+                                                          T.access_ptr(m_ub, "rw"), T.access_ptr(l_ub, "rw"),
+                                                          T.access_ptr(alpha_ub0, "rw"), T.access_ptr(alpha_ub1, "rw"),
+                                                          T.access_ptr(alpha_ub2, "rw"), slot3,
+                                                          T.access_ptr(rmax_ub, "rw"), T.access_ptr(rsum_ub, "rw"),
+                                                          T.access_ptr(p_row, "w")))
++                                if MASK_DOUBLE_BUF and (m_in == MASK_CHUNK_T - 1) and ((m_chunk + 2) * MASK_CHUNK_T < ntiles):
++                                    T.assume((m_chunk + 2) * MASK_CHUNK_T < MAXTILES)
++                                    T.evaluate(T.call_extern("handle", "tl_mask_free_set", m_slot))
++                                    T.evaluate(T.call_extern("handle", "tl_mask_free_wait", m_slot))
++                                    T.copy(MASK[g, sid * (G // 2) : (sid + 1) * (G // 2), (m_chunk + 2) * MASK_CHUNK_TOK : (m_chunk + 3) * MASK_CHUNK_TOK],
++                                           mask_ub[m_slot, 0 : G // 2, 0:MASK_CHUNK_TOK])
++                                    T.evaluate(T.call_extern("handle", "tl_mask_loaded_set", m_slot))
+                                 if ti + 2 < ntiles:
+                                     T.evaluate(T.call_extern("handle", "tl_aiv_arrive_sfree", slot2))
+                                 # P scatter/push
+@@ -584,6 +709,10 @@
+                                             T.evaluate(T.call_extern("handle", "tl_ub2l1_kv_half",
+                                                                      T.access_ptr(kv_l1_v, "w"), l1_slot * NT * D + sid * (NT // 2) * 32,
+                                                                      T.access_ptr(kb, "r"), kb_slot * KB_BYTES + 8 * (NT // 2) * 32, D // 32, NT // 2, NT))
++                                            if DIRECT_KSCALE:
++                                                T.evaluate(T.call_extern("handle", "tl_push_ks_half",
++                                                                         T.access_ptr(ks_l1, "w"), l1_slot * NT * SF * 2 + sid * KS_BYTES,
++                                                                         T.access_ptr(ks_ub, "rw"), kb_slot * KS_BYTES, kb_slot))
+                                             T.evaluate(T.call_extern("handle", "tl_kb_free_set", kb_slot))
+                                             T.evaluate(T.call_extern("handle", "tl_kv_arrive", l1_slot))
+                                 else:
+@@ -601,6 +730,10 @@
+                                         T.evaluate(T.call_extern("handle", "tl_ub2l1_kv_half",
+                                                                  T.access_ptr(kv_l1_v, "w"), l1_slot * NT * D + sid * (NT // 2) * 32,
+                                                                  T.access_ptr(kb, "r"), kb_slot * KB_BYTES + 8 * (NT // 2) * 32, D // 32, NT // 2, NT))
++                                        if DIRECT_KSCALE:
++                                            T.evaluate(T.call_extern("handle", "tl_push_ks_half",
++                                                                     T.access_ptr(ks_l1, "w"), l1_slot * NT * SF * 2 + sid * KS_BYTES,
++                                                                     T.access_ptr(ks_ub, "rw"), kb_slot * KS_BYTES, kb_slot))
+                                         T.evaluate(T.call_extern("handle", "tl_kb_free_set", kb_slot))
+                                         T.evaluate(T.call_extern("handle", "tl_kv_arrive", l1_slot))
+                                 # deferred load: tile ti+6 into slot freed previous iteration
+@@ -609,11 +742,19 @@
+                                     T.assume(q_tile < MAXTILES)
+                                     q_slot = q_tile % 4
+                                     T.evaluate(T.call_extern("handle", "tl_kb_free_wait", q_slot))
+-                                    T.evaluate(T.call_extern("handle", "tl_load_tile_nz",
+-                                                             T.access_ptr(kb, "w"), T.Cast("int64", q_slot * KB_BYTES),
+-                                                             T.access_ptr(KV, "r"), T.access_ptr(meta_ub, "r"),
+-                                                             T.access_ptr(cnt_ub, "r"), q_tile, hk * 65536))
+-                                    T.evaluate(T.call_extern("handle", "tl_kb_loaded_set", q_slot))
++                                    if DIRECT_KSCALE:
++                                        T.evaluate(T.call_extern("handle", "tl_load_tile_nz_ks",
++                                                                 T.access_ptr(kb, "w"), T.Cast("int64", q_slot * KB_BYTES),
++                                                                 T.access_ptr(ks_ub, "w"), T.Cast("int64", q_slot * KS_BYTES),
++                                                                 T.access_ptr(KV, "r"), T.access_ptr(KSG, "r"),
++                                                                 T.access_ptr(meta_ub, "r"), T.access_ptr(cnt_ub, "r"), q_tile, hk))
++                                        T.evaluate(T.call_extern("handle", "tl_ks_loaded_set", q_slot))
++                                    else:
++                                        T.evaluate(T.call_extern("handle", "tl_load_tile_nz",
++                                                                 T.access_ptr(kb, "w"), T.Cast("int64", q_slot * KB_BYTES),
++                                                                 T.access_ptr(KV, "r"), T.access_ptr(meta_ub, "r"),
++                                                                 T.access_ptr(cnt_ub, "r"), q_tile, hk * 65536))
++                                        T.evaluate(T.call_extern("handle", "tl_kb_loaded_set", q_slot))
+                                 # deferred accumulate for tile ti-2 (ti>=2)
+                                 if ti >= 2:
+                                     oslot_prev = (ti - 2) % 3

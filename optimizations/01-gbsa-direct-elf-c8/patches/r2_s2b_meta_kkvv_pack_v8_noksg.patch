@@ -1,0 +1,400 @@
+--- a/cc_meta_union_kernel.asc
++++ b/cc_meta_union_kernel.asc
+@@ -113,9 +113,11 @@
+             uint32_t tmpvl = vl;
+             Reg::MaskReg am = Reg::UpdateMask<uint32_t>(tmpvl);
+             Reg::RegTensor<uint32_t> pk, idR;
++            Reg::MaskReg cm;
+             Reg::LoadAlign(pk, pairs + off);
+             Reg::ShiftRights(idR, pk, static_cast<int16_t>(8), full);
+-            Reg::Scatter(table, zeroReg, idR, am);
++            Reg::Compares<uint32_t, CMPMODE::LT>(cm, idR, logical, am);
++            Reg::Scatter(table, zeroReg, idR, cm);
+         }
+         Reg::LocalMemBar<Reg::MemType::VEC_STORE, Reg::MemType::VEC_LOAD>();
+     }
+@@ -328,7 +330,9 @@
+     const uint32_t inpBufInts = 8u * inpRowStride;
+     const uint32_t inpBufBytes = align64(inpBufInts * 4u);
+     off += 2u * inpBufBytes;
+-    uint32_t ucapPad = (U_cap + 63u) & ~63u;
++    uint32_t maxPairs = G * (topk + 1u);
++    uint32_t pairsCap = (U_cap > maxPairs) ? U_cap : maxPairs;
++    uint32_t ucapPad = (pairsCap + 63u) & ~63u;
+     __ubuf__ uint32_t* pairs = reinterpret_cast<__ubuf__ uint32_t*>(ub + off);
+     off += align64(ucapPad * 4u);
+     __ubuf__ int32_t* outIdx = reinterpret_cast<__ubuf__ int32_t*>(ub + off);
+@@ -521,6 +525,9 @@
+         int32_t logical = (seqLen + 3) >> 2;
+         if (logical < 0) {
+             logical = 0;
++        }
++        if (logical > 32768) {
++            logical = 32768;
+         }
+         if (rows <= 0 || logical <= 0) {
+             if (mte3Pending) {
+@@ -702,3 +709,363 @@
+     (void)topk; (void)pos_is_i64; (void)dbg_mode;
+ #endif
+ }
++
++
++// Pure-vector 64-lane BF16 mask expansion (hoisted qmask registers, dav-3510 clean).
++__simd_vf__ void vf_expand_bf16_mask(
++    __ubuf__ uint32_t* emask,
++    __ubuf__ uint16_t* mask_out,
++    uint32_t valid_toks,
++    uint32_t active_toks,
++    uint32_t max_tok,
++    uint32_t G)
++{
++    Reg::MaskReg all32 = Reg::CreateMask<uint32_t, Reg::MaskPattern::ALL>();
++    Reg::MaskReg all16 = Reg::CreateMask<uint16_t, Reg::MaskPattern::ALL>();
++    Reg::RegTensor<uint32_t> em, bit, zero32, neginf32, res32;
++    Reg::RegTensor<uint32_t> qm0, qm1, qm2, qm3;
++    Reg::RegTensor<uint16_t> neginf16;
++    Reg::MaskReg vis;
++    Reg::Duplicate(zero32, 0u);
++    Reg::Duplicate(neginf32, 0xFF80u);
++    Reg::Duplicate(neginf16, static_cast<uint16_t>(0xFF80u));
++    Reg::Duplicate(qm0, 1u);
++    Reg::Duplicate(qm1, 2u);
++    Reg::Duplicate(qm2, 4u);
++    Reg::Duplicate(qm3, 8u);
++
++    const uint32_t full_vecs = valid_toks >> 6;
++    for (uint32_t v = 0u; v < full_vecs; ++v) {
++        const uint32_t t = v << 6;
++        Reg::LoadAlign(em, emask + t);
++#define EXPAND_Q_FULL(QIDX, QM)                                                                                if ((QIDX) < G) {                                                                                          Reg::And(bit, em, (QM), all32);                                                                        Reg::Compares<uint32_t, CMPMODE::NE>(vis, bit, 0u, all32);                                             Reg::Select(res32, zero32, neginf32, vis);                                                             Reg::RegTensor<uint16_t>& r16 = reinterpret_cast<Reg::RegTensor<uint16_t>&>(res32);                    Reg::StoreAlign<uint16_t, Reg::StoreDist::DIST_PACK_B32>(                                                  mask_out + (QIDX) * max_tok + t, r16, all32);                                                  }
++        EXPAND_Q_FULL(0u, qm0)
++        EXPAND_Q_FULL(1u, qm1)
++        EXPAND_Q_FULL(2u, qm2)
++        EXPAND_Q_FULL(3u, qm3)
++#undef EXPAND_Q_FULL
++    }
++    const uint32_t tail_base = full_vecs << 6;
++    uint32_t tail_rem = valid_toks - tail_base;
++    if (tail_rem > 0u) {
++        Reg::MaskReg tail_m = Reg::UpdateMask<uint32_t>(tail_rem);
++        Reg::LoadAlign(em, emask + tail_base);
++#define EXPAND_Q_TAIL(QIDX, QM)                                                                                if ((QIDX) < G) {                                                                                          Reg::And(bit, em, (QM), all32);                                                                        Reg::Compares<uint32_t, CMPMODE::NE>(vis, bit, 0u, tail_m);                                            Reg::Select(res32, zero32, neginf32, vis);                                                             Reg::RegTensor<uint16_t>& r16 = reinterpret_cast<Reg::RegTensor<uint16_t>&>(res32);                    Reg::StoreAlign<uint16_t, Reg::StoreDist::DIST_PACK_B32>(                                                  mask_out + (QIDX) * max_tok + tail_base, r16, all32);                                          }
++        EXPAND_Q_TAIL(0u, qm0)
++        EXPAND_Q_TAIL(1u, qm1)
++        EXPAND_Q_TAIL(2u, qm2)
++        EXPAND_Q_TAIL(3u, qm3)
++#undef EXPAND_Q_TAIL
++    }
++    const uint32_t pad_start = (valid_toks + 63u) & ~63u;
++    Reg::RegTensor<uint16_t>& neginf_pack = reinterpret_cast<Reg::RegTensor<uint16_t>&>(neginf32);
++    for (uint32_t q = 0u; q < G; ++q) {
++        __ubuf__ uint16_t* dst_q = mask_out + q * max_tok;
++        for (uint32_t t = pad_start; t < active_toks; t += 64u) {
++            Reg::StoreAlign<uint16_t, Reg::StoreDist::DIST_PACK_B32>(dst_q + t, neginf_pack, all32);
++        }
++    }
++}
++
++// Pure-vector 64-lane PIECES builder (eliminates 71.7% / 1,629 us scalar while-loop!).
++// Builds nblk=1 pieces directly into [2 (half), MAXTILES, 16 (NBH)] int64 via Gather + Scatter.
++__simd_vf__ void vf_build_pieces_vec(
++    __ubuf__ int32_t* ub_uidx,
++    __ubuf__ int32_t* ub_btab,
++    __ubuf__ uint32_t* ub_pieces_u32,
++    __ubuf__ int32_t* ub_pcnt,
++    uint32_t U,
++    uint32_t ntiles,
++    uint32_t MAXTILES,
++    uint32_t pg0,
++    uint32_t Hkv,
++    uint32_t bt_cap)
++{
++    Reg::MaskReg all32 = Reg::CreateMask<uint32_t, Reg::MaskPattern::ALL>();
++    Reg::RegTensor<int32_t> laneI;
++    Reg::Arange<int32_t>(laneI, int32_t(0));
++    Reg::RegTensor<uint32_t>& laneU = reinterpret_cast<Reg::RegTensor<uint32_t>&>(laneI);
++
++    Reg::RegTensor<uint32_t> mask15, mask31, mask1, zero32, pg0Vec, c16;
++    Reg::Duplicate(mask15, 15u);
++    Reg::Duplicate(mask31, 31u);
++    Reg::Duplicate(mask1, 1u);
++    Reg::Duplicate(zero32, 0u);
++    Reg::Duplicate(pg0Vec, pg0);
++    Reg::Duplicate(c16, 16u);
++
++    // Precompute per-lane hi32 = (lane & 15) << 7 (dst_off = dstb * 128, nblk - 1 = 0)
++    Reg::RegTensor<uint32_t> dstb, hiConst, halfBit, tiOff, idxBase, tmp1, tmp2;
++    Reg::And(dstb, laneU, mask15, all32);
++    Reg::ShiftLefts(hiConst, dstb, static_cast<int16_t>(7), all32);
++
++    // Precompute base uint32 scatter offset for 2 tiles (64 blocks):
++    // idx64 = ((halfBit * MAXTILES + tiOff) * 16 + dstb); idxU32 = idx64 * 2
++    Reg::ShiftRights(tmp1, laneU, static_cast<int16_t>(4), all32);
++    Reg::And(halfBit, tmp1, mask1, all32);
++    Reg::ShiftRights(tiOff, laneU, static_cast<int16_t>(5), all32);
++    Reg::Muls(tmp1, halfBit, MAXTILES, all32);
++    Reg::Add(tmp1, tmp1, tiOff, all32);
++    Reg::ShiftLefts(tmp1, tmp1, static_cast<int16_t>(4), all32);
++    Reg::Add(tmp1, tmp1, dstb, all32);
++    Reg::ShiftLefts(idxBase, tmp1, static_cast<int16_t>(1), all32);
++
++    const uint32_t pg_shift = (Hkv == 2u) ? 17u : 16u;
++    __ubuf__ uint32_t* uidxU = reinterpret_cast<__ubuf__ uint32_t*>(ub_uidx);
++    __ubuf__ uint32_t* btabU = reinterpret_cast<__ubuf__ uint32_t*>(ub_btab);
++
++    for (uint32_t ti = 0u; ti < ntiles; ti += 2u) {
++        const uint32_t blk_base = ti * 32u;
++        const uint32_t rem_tiles = ntiles - ti;
++        uint32_t vl = (rem_tiles >= 2u) ? 64u : 32u;
++        Reg::MaskReg activeM = Reg::UpdateMask<uint32_t>(vl);
++
++        Reg::RegTensor<uint32_t> lb, globalIdx, pgIdx, blk, pg, pgSh, blkSh, lo32, idxScatter;
++        Reg::MaskReg inU, valid;
++        Reg::LoadAlign(lb, uidxU + blk_base);
++        Reg::Adds(globalIdx, laneU, blk_base, all32);
++        Reg::Compares<uint32_t, CMPMODE::LT>(inU, globalIdx, U, activeM);
++        Reg::Compares<uint32_t, CMPMODE::LT>(valid, lb, 0x80000000u, inU);
++
++        Reg::ShiftRights(pgIdx, lb, static_cast<int16_t>(5), all32);
++        Reg::Compares<uint32_t, CMPMODE::LT>(valid, pgIdx, bt_cap, valid);
++        Reg::Select(pgIdx, pgIdx, zero32, valid);
++        Reg::And(blk, lb, mask31, all32);
++        Reg::Gather(pg, btabU, pgIdx, valid);
++        Reg::Select(pg, pg, pg0Vec, valid);
++        Reg::Select(blk, blk, zero32, valid);
++
++        Reg::ShiftLefts(pgSh, pg, static_cast<int16_t>(pg_shift), all32);
++        Reg::ShiftLefts(blkSh, blk, static_cast<int16_t>(7), all32);
++        Reg::Or(lo32, pgSh, blkSh, all32);
++
++        Reg::Adds(idxScatter, idxBase, ti * 32u, all32);
++        Reg::Scatter(ub_pieces_u32 + 0u, lo32, idxScatter, activeM);
++        Reg::Scatter(ub_pieces_u32 + 1u, hiConst, idxScatter, activeM);
++    }
++
++    // Fill ub_pcnt[0..2*MAXTILES) with 16 via vector store (2*MAXTILES <= 88 <= 128)
++    __ubuf__ uint32_t* pcntU = reinterpret_cast<__ubuf__ uint32_t*>(ub_pcnt);
++    const uint32_t nPcnt = 2u * MAXTILES;
++    Reg::StoreAlign(pcntU, c16, all32);
++    if (nPcnt > 64u) {
++        Reg::StoreAlign(pcntU + 64u, c16, all32);
++    }
++}
++
++// Pure-vector tail fill for KSG [U*16 .. active_blks*16) uint16 with 0x7F7F.
++__simd_vf__ void vf_fill_ksg_tail(
++    __ubuf__ uint16_t* ub_ksg,
++    uint32_t start_u16,
++    uint32_t end_u16,
++    uint32_t head_stride_u16,
++    uint32_t Hkv)
++{
++    Reg::MaskReg all16 = Reg::CreateMask<uint16_t, Reg::MaskPattern::ALL>();
++    Reg::RegTensor<uint16_t> unit16;
++    Reg::Duplicate(unit16, static_cast<uint16_t>(0x7F7Fu));
++    const uint32_t aligned_start = (start_u16 + 127u) & ~127u;
++    for (uint32_t hk = 0u; hk < Hkv; ++hk) {
++        __ubuf__ uint16_t* base = ub_ksg + hk * head_stride_u16;
++        for (uint32_t k = aligned_start; k < end_u16; k += 128u) {
++            Reg::StoreAlign(base + k, unit16, all16);
++        }
++    }
++}
++
++// Stage 2B v7: Pure PIPE_V 64-lane PIECES + PIPE_V MASK + 2KB per-page KSG cache + chunk_groups=32 + MAXTILES<=44.
++extern "C" __global__ __aicore__ void gbsa_kkvv_pack_meta_kernel(
++    __gm__ uint8_t* union_idx_gm,
++    __gm__ uint8_t* union_count_gm,
++    __gm__ uint8_t* exact_mask_gm,
++    __gm__ uint8_t* group_req_gm,
++    __gm__ uint8_t* block_table_gm,
++    __gm__ uint8_t* k_scale_gm,
++    __gm__ uint8_t* pieces_gm,
++    __gm__ uint8_t* piece_cnt_gm,
++    __gm__ uint8_t* ksg_gm,
++    __gm__ uint8_t* mask_bf16_gm,
++    __gm__ uint8_t* ntiles_gm,
++    __gm__ uint8_t* qstart_gm,
++    uint32_t NG,
++    uint32_t U_cap,
++    uint32_t MAXTILES,
++    uint32_t G,
++    uint32_t Hkv,
++    uint32_t max_blocks_per_req,
++    uint32_t s_page_stride)
++{
++    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
++#if defined(__DAV_C310_VEC__)
++    const uint32_t blk_idx = static_cast<uint32_t>(get_block_idx());
++    const uint32_t blk_num = static_cast<uint32_t>(get_block_num());
++    if (NG == 0u || blk_num == 0u || U_cap == 0u || MAXTILES == 0u || MAXTILES > 44u || U_cap > 1408u || G > 4u || Hkv > 2u) {
++        return;
++    }
++    // v8c_noksg: chunk_groups=8 (32B MTE3 aligned, balances 2048/56 -> max 40 groups/core vs 64, -37.5% tail!)
++    const uint32_t chunk_groups = 8u;
++    const uint32_t total_chunks = (NG + chunk_groups - 1u) / chunk_groups;
++    const uint32_t base_c = total_chunks / blk_num;
++    const uint32_t rem_c = total_chunks % blk_num;
++    const uint32_t c_start = blk_idx * base_c + (blk_idx < rem_c ? blk_idx : rem_c);
++    const uint32_t c_cnt = base_c + (blk_idx < rem_c ? 1u : 0u);
++    const uint32_t g_start = c_start * chunk_groups;
++    if (c_cnt == 0u || g_start >= NG) {
++        return;
++    }
++    uint32_t g_end = g_start + c_cnt * chunk_groups;
++    if (g_end > NG) {
++        g_end = NG;
++    }
++    const uint32_t g_count = g_end - g_start;
++    const uint32_t MAXTOK = MAXTILES * 128u;
++    const uint32_t NBH = 16u;
++
++    __ubuf__ uint8_t* ub = reinterpret_cast<__ubuf__ uint8_t*>(0ULL);
++    auto align64 = [](uint32_t x) { return (x + 63u) & ~63u; };
++    uint32_t off = 0u;
++    const uint32_t gCountPad = align64(g_count * 4u);
++    __ubuf__ int32_t* ub_ucnt = reinterpret_cast<__ubuf__ int32_t*>(ub + off); off += gCountPad;
++    __ubuf__ int32_t* ub_greq = reinterpret_cast<__ubuf__ int32_t*>(ub + off); off += gCountPad;
++    __ubuf__ int32_t* ub_ntiles = reinterpret_cast<__ubuf__ int32_t*>(ub + off); off += gCountPad;
++    __ubuf__ int32_t* ub_qstart = reinterpret_cast<__ubuf__ int32_t*>(ub + off); off += gCountPad;
++
++    const uint32_t bt_cap = max_blocks_per_req < 2048u ? max_blocks_per_req : 2048u;
++    __ubuf__ int32_t* ub_btab = reinterpret_cast<__ubuf__ int32_t*>(ub + off); off += align64(bt_cap * 4u);
++    (void)k_scale_gm; (void)ksg_gm; (void)s_page_stride;
++    const uint32_t uidx_b = align64((U_cap + 64u) * 4u);
++    const uint32_t emask_b = align64((U_cap + 16u) * 16u);
++    const uint32_t pieces_b = align64(2u * MAXTILES * NBH * 8u);
++    const uint32_t pcnt_b = align64(128u * 4u);
++    const uint32_t mask_b = align64(G * MAXTOK * 2u + 256u);
++    const uint32_t stage_bytes = uidx_b + emask_b + pieces_b + pcnt_b + mask_b;
++    const uint32_t stages = (off + 2u * stage_bytes <= 248u * 1024u) ? 2u : 1u;
++    if (off + stages * stage_bytes > 248u * 1024u) {
++        return;
++    }
++
++    __ubuf__ int32_t* ub_uidx[2];
++    __ubuf__ uint32_t* ub_emask[2];
++    __ubuf__ int64_t* ub_pieces[2];
++    __ubuf__ int32_t* ub_pcnt[2];
++    __ubuf__ uint16_t* ub_mask[2];
++    for (uint32_t s = 0u; s < stages; ++s) {
++        uint32_t so = off + s * stage_bytes;
++        ub_uidx[s] = reinterpret_cast<__ubuf__ int32_t*>(ub + so); so += uidx_b;
++        ub_emask[s] = reinterpret_cast<__ubuf__ uint32_t*>(ub + so); so += emask_b;
++        ub_pieces[s] = reinterpret_cast<__ubuf__ int64_t*>(ub + so); so += pieces_b;
++        ub_pcnt[s] = reinterpret_cast<__ubuf__ int32_t*>(ub + so); so += pcnt_b;
++        ub_mask[s] = reinterpret_cast<__ubuf__ uint16_t*>(ub + so);
++    }
++
++    asc_copy_gm2ub_align(ub_ucnt, reinterpret_cast<__gm__ int32_t*>(union_count_gm) + g_start, g_count * 4u);
++    asc_copy_gm2ub_align(ub_greq, reinterpret_cast<__gm__ int32_t*>(group_req_gm) + g_start, g_count * 4u);
++    SetFlag<HardEvent::MTE2_S>(EVENT_ID2);
++    WaitFlag<HardEvent::MTE2_S>(EVENT_ID2);
++
++    const event_t ev[2] = {EVENT_ID0, EVENT_ID1};
++    bool mte3_pend[2] = {false, false};
++    int32_t cached_req = -1;
++
++    for (uint32_t gi = 0u; gi < g_count; ++gi) {
++        const uint32_t st = (stages == 2u) ? (gi & 1u) : 0u;
++        const uint32_t g = g_start + gi;
++        int32_t U = ub_ucnt[gi];
++        if (U < 0) U = 0;
++        if (static_cast<uint32_t>(U) > MAXTILES * 32u) U = static_cast<int32_t>(MAXTILES * 32u);
++        uint32_t ntiles = (static_cast<uint32_t>(U) + 31u) >> 5;
++        if (ntiles == 0u) ntiles = 1u;
++        ub_ntiles[gi] = static_cast<int32_t>(ntiles);
++        ub_qstart[gi] = static_cast<int32_t>(g * G);
++
++        int32_t req = ub_greq[gi];
++        if (req != cached_req) {
++            if (bt_cap > 0u) {
++                asc_copy_gm2ub_align(
++                    ub_btab,
++                    reinterpret_cast<__gm__ int32_t*>(block_table_gm) + static_cast<uint64_t>(req) * max_blocks_per_req,
++                    bt_cap * 4u);
++            }
++            cached_req = req;
++        }
++        if (mte3_pend[st]) {
++            WaitFlag<HardEvent::MTE3_S>(ev[st]);
++            WaitFlag<HardEvent::MTE3_V>(ev[st]);
++            WaitFlag<HardEvent::MTE3_MTE2>(ev[st]);
++            mte3_pend[st] = false;
++        }
++        const uint32_t uidx_load = ((static_cast<uint32_t>(U) + 7u) & ~7u) * 4u;
++        const uint32_t emask_load = ((static_cast<uint32_t>(U) + 15u) & ~15u) * 16u;
++        if (uidx_load > 0u) {
++            asc_copy_gm2ub_align(
++                ub_uidx[st],
++                reinterpret_cast<__gm__ int32_t*>(union_idx_gm) + static_cast<uint64_t>(g) * U_cap,
++                uidx_load);
++        }
++        if (emask_load > 0u) {
++            asc_copy_gm2ub_align(
++                ub_emask[st],
++                reinterpret_cast<__gm__ uint32_t*>(exact_mask_gm) + static_cast<uint64_t>(g) * U_cap * 4u,
++                emask_load);
++        }
++        SetFlag<HardEvent::MTE2_S>(ev[st]);
++        SetFlag<HardEvent::MTE2_V>(ev[st]);
++
++        WaitFlag<HardEvent::MTE2_S>(ev[st]);
++        int32_t pg0 = (bt_cap > 0u && ub_btab[0] >= 0) ? ub_btab[0] : 0;
++
++        // v8_noksg: Pure PIPE_V PIECES + MASK only (zero KSG gather; full16 reads k_scale directly from L2!)
++        const uint32_t active_toks = ntiles * 128u;
++        WaitFlag<HardEvent::MTE2_V>(ev[st]);
++        asc_vf_call<vf_build_pieces_vec>(
++            ub_uidx[st], ub_btab, reinterpret_cast<__ubuf__ uint32_t*>(ub_pieces[st]),
++            ub_pcnt[st], static_cast<uint32_t>(U), ntiles, MAXTILES, static_cast<uint32_t>(pg0), Hkv, bt_cap);
++        asc_vf_call<vf_expand_bf16_mask>(
++            ub_emask[st], ub_mask[st], static_cast<uint32_t>(U) * 4u, active_toks, MAXTOK, G);
++        SetFlag<HardEvent::V_MTE3>(ev[st]);
++
++        SetFlag<HardEvent::S_MTE3>(ev[st]);
++        WaitFlag<HardEvent::S_MTE3>(ev[st]);
++        WaitFlag<HardEvent::V_MTE3>(ev[st]);
++
++        for (uint32_t half = 0u; half < 2u; ++half) {
++            asc_copy_ub2gm_align(
++                reinterpret_cast<__gm__ uint32_t*>(reinterpret_cast<__gm__ int64_t*>(pieces_gm)
++                    + ((static_cast<uint64_t>(g) * 2u + half) * MAXTILES) * NBH),
++                reinterpret_cast<__ubuf__ uint32_t*>(ub_pieces[st] + half * MAXTILES * NBH),
++                ntiles * NBH * 8u);
++        }
++        asc_copy_ub2gm_align(
++            reinterpret_cast<__gm__ int32_t*>(piece_cnt_gm) + static_cast<uint64_t>(g) * 2u * MAXTILES,
++            ub_pcnt[st], 2u * MAXTILES * 4u);
++        for (uint32_t q = 0u; q < G; ++q) {
++            asc_copy_ub2gm_align(
++                reinterpret_cast<__gm__ uint32_t*>(reinterpret_cast<__gm__ uint16_t*>(mask_bf16_gm) + (static_cast<uint64_t>(g) * G + q) * MAXTOK),
++                reinterpret_cast<__ubuf__ uint32_t*>(ub_mask[st] + q * MAXTOK), active_toks * 2u);
++        }
++        SetFlag<HardEvent::MTE3_S>(ev[st]);
++        SetFlag<HardEvent::MTE3_V>(ev[st]);
++        SetFlag<HardEvent::MTE3_MTE2>(ev[st]);
++        mte3_pend[st] = true;
++    }
++
++    for (uint32_t st = 0u; st < stages; ++st) {
++        if (mte3_pend[st]) {
++            WaitFlag<HardEvent::MTE3_S>(ev[st]);
++            WaitFlag<HardEvent::MTE3_V>(ev[st]);
++            WaitFlag<HardEvent::MTE3_MTE2>(ev[st]);
++        }
++    }
++    SetFlag<HardEvent::S_MTE3>(EVENT_ID2);
++    WaitFlag<HardEvent::S_MTE3>(EVENT_ID2);
++    asc_copy_ub2gm_align(reinterpret_cast<__gm__ int32_t*>(ntiles_gm) + g_start, ub_ntiles, g_count * 4u);
++    asc_copy_ub2gm_align(reinterpret_cast<__gm__ int32_t*>(qstart_gm) + g_start, ub_qstart, g_count * 4u);
++    asc_sync_pipe(PIPE_MTE3);
++    pipe_barrier(PIPE_ALL);
++#else
++    (void)union_idx_gm; (void)union_count_gm; (void)exact_mask_gm; (void)group_req_gm;
++    (void)block_table_gm; (void)k_scale_gm; (void)pieces_gm; (void)piece_cnt_gm;
++    (void)ksg_gm; (void)mask_bf16_gm; (void)ntiles_gm; (void)qstart_gm;
++    (void)NG; (void)U_cap; (void)MAXTILES; (void)G; (void)Hkv; (void)max_blocks_per_req; (void)s_page_stride;
++#endif
++}
