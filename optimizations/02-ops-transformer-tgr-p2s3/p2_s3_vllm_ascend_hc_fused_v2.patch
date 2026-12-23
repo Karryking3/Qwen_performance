@@ -1,0 +1,16 @@
+diff --git a/vllm_ascend/models/qwen4_exp/hc_fused.py b/vllm_ascend/models/qwen4_exp/hc_fused.py
+index e68e163..f838100 100644
+--- a/vllm_ascend/models/qwen4_exp/hc_fused.py
++++ b/vllm_ascend/models/qwen4_exp/hc_fused.py
+@@ -120,6 +120,11 @@ class AscendTextGatedResidual(GatedResidual):
+     def combine_and_mix(self, hidden_states, prev_block_output, prev_injection):
+         if not getattr(self, "_textgr_enabled", True):
+             return super().combine_and_mix(hidden_states, prev_block_output, prev_injection)
++        from vllm_ascend.models.qwen4_exp.q4_hc_fused_v2 import fused_combine_and_mix
++
++        fused = fused_combine_and_mix(self, hidden_states, prev_block_output, prev_injection)
++        if fused is not None:
++            return fused
+         hidden_states = self.combine(hidden_states, prev_block_output, prev_injection)
+         return self.mix(hidden_states)
+ 
