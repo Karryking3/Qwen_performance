@@ -16,75 +16,86 @@
   },
   "prs": [
     {
-      "number": 1,
-      "branch": "feat/gbsa-direct-elf-c8",
+      "repo": "vllm-project/vllm-ascend",
+      "number": 27853,
+      "draft": true,
+      "branch": "perf/q4-gbsa-direct-elf-c8",
       "category": "kernel",
-      "title": "Direct-ELF Union GBSA C8 核链 (v8d_noksg + mt44_dks_v2_chunk11 + SHADOW_SLAB)",
-      "url": "https://github.com/Karryking3/Qwen_performance/pull/1",
-      "path": "optimizations/01-gbsa-direct-elf-c8/"
+      "title": "Direct-ELF Union GBSA C8 (MXFP8) bypass with SHADOW_SLAB and MT=44",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/27853"
     },
     {
-      "number": 2,
-      "branch": "feat/ops-transformer-tgr-p2s3",
+      "repo": "Erkong/ops-transformer_9934",
+      "number": 1,
+      "draft": false,
+      "branch": "perf/q4-tgr-p2s3-pipelined",
       "category": "ops",
-      "title": "ops-transformer TGR (text_gated_residual) P2-S3 pipelined 融合优化",
-      "url": "https://github.com/Karryking3/Qwen_performance/pull/2",
-      "path": "optimizations/02-ops-transformer-tgr-p2s3/"
+      "title": "TGR (text_gated_residual) P2-S3 pipelined fusion",
+      "url": "https://gitcode.com/Erkong/ops-transformer_9934/merge_requests/1"
     },
     {
-      "number": 3,
-      "branch": "feat/triton-split-qkv-dense",
+      "repo": "vllm-project/vllm-ascend",
+      "number": 27844,
+      "draft": true,
+      "branch": "perf/q4-split-qkv-dense",
       "category": "triton",
       "title": "split_qkv_rmsnorm_mrope 56 核常驻连续读 (Q4_SPLIT_DENSE=1, -11.54 ms/req)",
-      "url": "https://github.com/Karryking3/Qwen_performance/pull/3",
-      "path": "optimizations/03-triton-split-qkv-dense/"
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/27844"
     },
     {
-      "number": 4,
-      "branch": "feat/triton-hotpath-cluster",
+      "repo": "vllm-project/vllm-ascend",
+      "number": 27845,
+      "draft": true,
+      "branch": "perf/q4-gdn-prepare-overwrite",
       "category": "triton",
-      "title": "GDN / QSA POOL8 / PLE / MoE Gate / Z2D / Indexer RoPE 热路径集群",
-      "url": "https://github.com/Karryking3/Qwen_performance/pull/4",
-      "path": "optimizations/04-triton-hotpath-cluster/"
+      "title": "fused_gdn_prepare 多行分块与全行覆写免清零 (Q4_GDN_OVERWRITE / M4)",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/27845"
     },
     {
-      "number": 5,
-      "branch": "feat/github-pages-progress-site",
-      "category": "harness",
-      "title": "交互式进展站 (GitHub Pages) 与脱敏 1P1D 评测脚本归档",
-      "url": "https://github.com/Karryking3/Qwen_performance/pull/5",
-      "path": "index.html"
+      "repo": "vllm-project/vllm-ascend",
+      "number": 27846,
+      "draft": true,
+      "branch": "perf/q4-qsa-pool8-pack8",
+      "category": "triton",
+      "title": "QSA 历史压缩向量化与索引打包 (Q4_POOL8 / Q4_PACK8)",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/27846"
+    },
+    {
+      "repo": "vllm-project/vllm-ascend",
+      "number": 27847,
+      "draft": true,
+      "branch": "perf/q4-indexer-rope-rows4",
+      "category": "triton",
+      "title": "Indexer RMSNorm mRoPE 4 行分块 (Q4_INDEX_ROWS=4, -19.26 ms)",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/27847"
+    },
+    {
+      "repo": "vllm-project/vllm-ascend",
+      "number": 27850,
+      "draft": true,
+      "branch": "perf/q4-ple-lookup-rows4",
+      "category": "triton",
+      "title": "PLE 量化查表 4 行分块 (Q4_LOOKUP_ROWS=4, -10.74 ms)",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/27850"
+    },
+    {
+      "repo": "vllm-project/vllm-ascend",
+      "number": 27851,
+      "draft": true,
+      "branch": "perf/q4-moe-gate-rows4",
+      "category": "triton",
+      "title": "MoE Gate Add 4 行分块 (Q4_GATE_ROWS=4, -7.17 ms)",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/27851"
+    },
+    {
+      "repo": "vllm-project/vllm-ascend",
+      "number": 27852,
+      "draft": true,
+      "branch": "perf/q4-z2d-pair",
+      "category": "triton",
+      "title": "RMSNorm + Sigmoid Gate 两行合并 (Q4_Z_PAIR=1, -5.01 ms)",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/27852"
     }
   ],
-  "items": [
-    {
-      "slug": "overview",
-      "category": "performance",
-      "title": "端到端进展总览与验收记分牌 (H0 → B8 → ALL19_DENSE)",
-      "summary": "从 H0 16,451.72 与 B8 24,060.31 推进至官方 1P1D RAW 29,645.3822 tok/s（1.802× H0 / +23.21% vs B8），收录全部消融、淘汰项与 SHA-256 指纹。",
-      "href": "./pages/overview.html",
-      "updated": "2026-12-23",
-      "tags": ["1P1D RAW", "W4A8C8", "MXFP8", "SLO", "SHA-256"]
-    },
-    {
-      "slug": "gbsa-direct-elf-c8",
-      "category": "kernel",
-      "title": "Direct-ELF Union GBSA C8 核链与 SHADOW_SLAB 冲突消除",
-      "summary": "Device 侧 AIV Union Meta (v8d_noksg) + KKVV-NZ Direct-KScale (mt44_dks_v2_chunk11) + SHADOW_SLAB=1 压平奇数层 Bank 冲突（-100 ms/req）。",
-      "href": "./pages/gbsa-direct-elf-c8.html",
-      "pr": 1,
-      "updated": "2026-12-23",
-      "tags": ["Direct-ELF", "Union GBSA", "MXFP8 C8", "SHADOW_SLAB", "MT=44"]
-    },
-    {
-      "slug": "triton-and-tgr",
-      "category": "triton",
-      "title": "Q4_SPLIT_DENSE、Triton 热路径集群与 TGR P2-S3 融合",
-      "summary": "split_qkv_rmsnorm_mrope 56 核常驻连续读（-11.54 ms/req）、GDN/QSA/PLE/Gate/Z2D 集群优化，以及 ops-transformer 唯一修改算子 TGR。",
-      "href": "./pages/triton-and-tgr.html",
-      "pr": 3,
-      "updated": "2026-12-23",
-      "tags": ["Triton", "Q4_SPLIT_DENSE", "Q4_POOL8", "GDN", "TGR"]
-    }
-  ]
+  "archive_repo": "https://github.com/Karryking3/Qwen_performance"
 }
