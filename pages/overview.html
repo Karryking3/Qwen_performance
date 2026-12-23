@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>端到端进展总览与验收记分牌 · Qwen4 128K 纯P</title>
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg">
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<main>
+  <header>
+    <div class="eyebrow"><a href="../index.html">← 返回首页</a> · PERFORMANCE OVERVIEW</div>
+    <h1>端到端进展总览与<span>验收记分牌</span></h1>
+    <p class="lead">官方 1P1D Coordinator 实测（<code>131072→1</code>、<code>c=16</code>、<code>--no-enable-prefix-caching</code>、无 <code>--profiler-config</code>、W4A8C8 / MXFP8）。严格分离 <code>H0</code> 与现场起点 <code>B8</code> 两个基线口径。</p>
+  </header>
+
+  <section class="prose-panel">
+    <h2>1. 终版验收记分牌（<code>ALL19_DENSE</code> · <code>producer_r2s2b_all19_dense_clean_c3.sh</code>）</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>验收项</th><th>Run ID / 口径</th><th>实测结果</th><th>门槛 / 目标</th><th>结论</th></tr></thead>
+        <tbody>
+          <tr><td>1P1D 饱和 RAW</td><td><code>P_131072_c16_rr0_e8gjmD</code></td><td><strong>29,645.3822 tok/s</strong>（Total 29,645.6084）</td><td>≥ 29,613.1014 tok/s</td><td>✅ PASS（1.8020× H0 / +23.21% vs B8）</td></tr>
+          <tr><td>Benchmark Duration</td><td><code>e8gjmD</code>（16 req）</td><td>70,741.2705 ms（4.4213 s/req）</td><td>≤ 70,818.38 ms</td><td>✅ PASS</td></tr>
+          <tr><td>成功 / 失败</td><td><code>e8gjmD</code></td><td>16 / 0（<code>EXIT_STATUS=0</code>）</td><td>16 / 0</td><td>✅ PASS</td></tr>
+          <tr><td>Prefix Cache Hits</td><td>本地 / 外部增量</td><td>0.0 / 0.0</td><td>0.0 / 0.0</td><td>✅ PASS</td></tr>
+          <tr><td>饱和 TTFT</td><td><code>e8gjmD</code></td><td>avg 37,771.6 ms · min 5,255.0 ms · p99 70,013.2 ms</td><td>记录项</td><td>—</td></tr>
+          <tr><td>1P1D SLO（<code>rr=0.20</code>）</td><td><code>P_131072_c16_rr0.20_VMG61r</code></td><td>22,415.2968 tok/s · <strong>avg TTFT 10,276.0 ms</strong> · min 5,013.0 ms</td><td>avg TTFT &lt; 15 s</td><td>✅ PASS</td></tr>
+          <tr><td>全量精度（同进程）</td><td>GSM8K / 128K NIAH / 1P1D</td><td><strong>GSM8K 5/5 · 128K NIAH 5/5</strong>（0 '!'）· 1P1D 两项 PASS</td><td>全绿</td><td>✅ PASS</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="prose-panel">
+    <h2>2. 里程碑演进表（官方 1P1D RAW，<code>c=16, rr=0</code>）</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>里程碑</th><th>Run ID</th><th>Duration (ms)</th><th>RAW tok/s</th><th>关联 PR / 说明</th></tr></thead>
+        <tbody>
+          <tr><td>历史基线 <code>H0</code></td><td><code>c8hc_BaSoS0</code></td><td>—</td><td>16,451.723</td><td>任务书 1.8× 计算起点</td></tr>
+          <tr><td>现场起点 <code>B8</code>（Union GBSA C8）</td><td><code>F030Zn</code></td><td>~87,160</td><td>24,060.3135</td><td>已接入原厂 Union GBSA C8（较 H0 +46.25%）</td></tr>
+          <tr><td><code>ALL14_DW_MT44</code>（R32）</td><td><code>maj8Ga</code></td><td>72,893.39</td><td>28,770.1261</td><td><a href="https://github.com/Karryking3/Qwen_performance/pull/1" target="_blank" rel="noopener">PR #1</a> + <a href="https://github.com/Karryking3/Qwen_performance/pull/2" target="_blank" rel="noopener">#2</a> + <a href="https://github.com/Karryking3/Qwen_performance/pull/4" target="_blank" rel="noopener">#4</a>（较 B8 +19.58%）</td></tr>
+          <tr><td><code>ALL17_DW_MT44</code>（R33 clean）</td><td><code>VDn2fl</code></td><td>71,346.94</td><td>29,393.7191</td><td>移除 <code>--profiler-config</code> 残留 + <code>v8d</code>/<code>chunk11</code>/<code>OVERWRITE</code>/<code>Z_PAIR</code>/<code>INDEX_ROWS=4</code></td></tr>
+          <tr><td><code>ALL17 + Q4_GDN_M4=1</code></td><td><code>Jyj0EL</code></td><td>71,044.10</td><td>29,519.0168</td><td><a href="https://github.com/Karryking3/Qwen_performance/pull/4" target="_blank" rel="noopener">PR #4</a>（+125.30 tok/s）</td></tr>
+          <tr><td><code>ALL19</code>（<code>+POOL8 +PACK16</code>）</td><td><code>zvofsO</code></td><td>70,902.93</td><td>29,577.7912</td><td><a href="https://github.com/Karryking3/Qwen_performance/pull/4" target="_blank" rel="noopener">PR #4</a>（<code>v8d_noksg</code> 胜出）</td></tr>
+          <tr><td><code>ALL18_POOL8</code></td><td><code>KhGyxd</code></td><td>70,883.25</td><td>29,586.0004</td><td>剥离 <code>PACK16</code> 净胜 +8.21 tok/s，距目标仅 4.05 ms/req</td></tr>
+          <tr><td><strong><code>ALL19_DENSE</code></strong></td><td><strong><code>e8gjmD</code></strong></td><td><strong>70,741.27</strong></td><td><strong>29,645.3822</strong></td><td><a href="https://github.com/Karryking3/Qwen_performance/pull/3" target="_blank" rel="noopener">PR #3</a>（<code>Q4_SPLIT_DENSE=1</code>，-11.54 ms/req，达标！）</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="prose-panel">
+    <h2>3. 淘汰与消融实验（严谨止损记录）</h2>
+    <ul>
+      <li><strong><code>DUAL_WRITE=1, SHADOW_SLAB=0</code></strong>（<code>5FF8k7 / YzNqiI / a2dUNj</code>）：补齐 5 项运行时守卫后精度 100% 修复（GSM8K 5/5 + 128K NIAH 5/5 + 1P1D PASS），但奇数层 HBM/L2 冲突回归，吞吐稳定 <code>26.5–26.8k tok/s</code> → 弃用，锁定 <code>SHADOW_SLAB=1</code>。</li>
+      <li><strong><code>v8e_noksg</code></strong>（<code>coPilL</code>）：Stage 2 三级 <code>PIPE_S</code> 合并分支开销在稀疏组超过 DMA 收益，较 <code>v8d_noksg</code> 慢 <code>-87.4 tok/s</code>（29,490.39）→ 弃用。</li>
+      <li><strong><code>mt44_dks_v2_chunk11_f16</code></strong>（<code>2O694Z</code>）：特化固定 16 次循环 + 延后 <code>tl_meta_wait()</code> 后较 <code>chunk11</code> 慢 <code>-179.93 tok/s</code>（29,406.07），且 <code>NIAH 2</code> 退化为 4/5 → 弃用。</li>
+      <li><strong><code>Q4_SPLIT_DIRECT=1</code>（<code>ALL20</code>）</strong>：无权重复用，<code>c=16</code> 回落至 28.15–28.57k tok/s → 替换为 56 核常驻 <code>Q4_SPLIT_DENSE=1</code>。</li>
+      <li><strong><code>Q4_INDEX_ROWS=8 + Q4_Z_PAIR=2</code>（<code>BcRxXf</code>）</strong>：29,426.99 tok/s，低于默认 <code>4 / 1</code> 组合。</li>
+      <li><strong><code>--profiler-config</code> 残留排查</strong>：此前 <code>/stop_profile</code> 告警后留下 ~1.8k–2.4k tok/s 持续开销，纯生产脚本移除后恢复真实吞吐。</li>
+    </ul>
+  </section>
+
+  <section class="prose-panel">
+    <h2>4. 终版核心产物 SHA-256 指纹</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>产物</th><th>SHA-256</th></tr></thead>
+        <tbody>
+          <tr><td><code>mt44_dks_v2_chunk11.elf</code></td><td><code>e4513ed42354bf0aa4b7b2cff21d6deec8e9fe31de14b81c25ba36f13c2cbfb1</code></td></tr>
+          <tr><td><code>gbsa_union_meta_kkvv_v8d_noksg.elf</code></td><td><code>749e58022d11cb2eb462d98cc0b587df19b274e1f898117f652bc79afdc18e44</code></td></tr>
+          <tr><td><code>qsa_mxfp8_kv_write_kkvv_nz.elf</code></td><td><code>8d696f587d75da2e7375ca2bc8a2cb9f680280271063aee88fe5fe2326569052</code></td></tr>
+          <tr><td><code>elf_launch_tq.so</code></td><td><code>dbaab86d65270f2820bf8a237453df8484f4c0815dcd22fd4593d0c0d4b3c651</code></td></tr>
+          <tr><td><code>split_qkv_rmsnorm_mrope.py</code></td><td><code>1684e13b6a761bc872642fa572173a8df6c127e5a03484052995938895cc7190</code></td></tr>
+          <tr><td><code>ops/triton/qwen4_exp/qsa.py</code></td><td><code>f80ec3cbc85ef681565edc0e3fa1beae335e0bc7523aece5ae60fae8de99e980</code></td></tr>
+          <tr><td><code>models/qwen4_exp/q4_gbsa_kkvv_nz.py</code></td><td><code>3ac673dc154701e9285cc717c4f20dea4f36c246d1dbe3137041b95fab71b26d</code></td></tr>
+          <tr><td><code>producer_r2s2b_all19_dense_clean_c3.sh</code></td><td><code>065f2c891ca131492d8e33bc41e5ce9913c0934d354c720c4ed56a407109fa3e</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+</main>
+<footer><div class="foot-inner"><a href="../index.html">← 返回首页</a><span>关联仓：Karryking3/Qwen_performance</span></div></footer>
+</body>
+</html>

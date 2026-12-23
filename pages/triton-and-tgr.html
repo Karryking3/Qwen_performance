@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Triton 热路径与 TGR P2-S3 · PR #2/#3/#4</title>
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg">
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<main>
+  <header>
+    <div class="eyebrow"><a href="../index.html">← 返回首页</a> · TRITON HOTPATHS &amp; OPS-TRANSFORMER</div>
+    <h1><span>Q4_SPLIT_DENSE</span>、热路径集群与 TGR</h1>
+    <p class="lead">除 Direct-ELF Union GBSA C8 外，剩余约 2–3 成收益由 <code>ops-transformer</code> 唯一改动算子 TGR（PR #2）与 Triton 热更新算子集群（PR #3 / #4）贡献，全部带独立开关与逐位校验。</p>
+  </header>
+
+  <section class="prose-panel" id="tgr">
+    <h2>1. <code>ops-transformer</code> 唯一修改算子：TGR P2-S3 <a class="pr-badge" href="https://github.com/Karryking3/Qwen_performance/pull/2" target="_blank" rel="noopener">PR #2 ↗</a></h2>
+    <ul>
+      <li>主线 <code>ops-transformer</code> 仓<strong>零改动</strong>；仅在隔离工作树修改 <code>mhc/text_gated_residual</code> 并编译至 <code>/opt/qwen4-p2s3-pipe</code>。</li>
+      <li>优化点：<code>mtask=64</code> 核间均衡、<code>barrier / unitflag</code> 同步精简、<code>v0_combine</code> 流水线融合。</li>
+      <li>框架侧承接文件：<code>q4_hc_fused_v2.py</code>（补丁 <code>p2_s3_vllm_ascend_hc_fused_v2.patch</code>）。</li>
+    </ul>
+  </section>
+
+  <section class="prose-panel" id="split-dense">
+    <h2>2. <code>split_qkv_rmsnorm_mrope</code> · <code>Q4_SPLIT_DENSE=1</code> <a class="pr-badge" href="https://github.com/Karryking3/Qwen_performance/pull/3" target="_blank" rel="noopener">PR #3 ↗</a></h2>
+    <p>在 Card 3 上对 9 档变体进行 AB/BA 实测（<code>n=8192</code>, 176 calls/req）：</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>变体</th><th>µs/call</th><th>176 calls (ms)</th><th>Δ ms/req</th><th>逐位等价</th><th><code>max_diff</code></th></tr></thead>
+        <tbody>
+          <tr><td><code>orig</code></td><td>198.34</td><td>34.91</td><td>0.00</td><td>baseline</td><td>0.000e+00</td></tr>
+          <tr><td><code>direct_w1</code></td><td>145.37</td><td>25.58</td><td>-9.32</td><td>True</td><td>0.000e+00</td></tr>
+          <tr><td><code>direct_w2 / w4</code></td><td>145.51 / 145.55</td><td>25.61 / 25.62</td><td>-9.30 / -9.29</td><td>True</td><td>0.000e+00</td></tr>
+          <tr><td><code>reuse_w1 / w2 / w4</code></td><td>133.28 / 133.00 / 133.18</td><td>23.46 / 23.41 / 23.44</td><td>-11.45 / -11.50 / -11.47</td><td>True</td><td>0.000e+00</td></tr>
+          <tr><td><strong><code>dense_w2</code>（选中）</strong></td><td><strong>132.77</strong></td><td><strong>23.37</strong></td><td><strong>-11.54</strong></td><td><strong>True</strong></td><td><strong>0.000e+00</strong></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>运行时传参 <code>N</code> 避免 <code>8191 / 8192</code> 重复编译；权重复用 + 单次 8192 元素 BF16 连续读 + <code>num_warps=2</code>，将 <code>ALL18_POOL8</code>（<code>29,586.00</code>）直接推至 <strong><code>29,645.3822 tok/s</code></strong>。</p>
+  </section>
+
+  <section class="prose-panel" id="cluster">
+    <h2>3. Triton 主干热路径算子集群 <a class="pr-badge" href="https://github.com/Karryking3/Qwen_performance/pull/4" target="_blank" rel="noopener">PR #4 ↗</a></h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>环境变量</th><th>对应算子 / 文件</th><th>实测收益</th></tr></thead>
+        <tbody>
+          <tr><td><code>Q4_INDEX_ROWS=4</code></td><td><code>qsa_rmsnorm_mrope.py</code>（Indexer RoPE）</td><td><code>35.62 → 16.36 ms</code>（<strong>-19.26 ms</strong>，2.18×）</td></tr>
+          <tr><td><code>Q4_LOOKUP_ROWS=4</code></td><td><code>ple_lookup_quantized.py</code>（PLE 查表）</td><td><code>27.82 → 17.08 ms</code>（<strong>-10.74 ms</strong>）</td></tr>
+          <tr><td><code>Q4_GDN_ROWS=2</code> + <code>Q4_GDN_OVERWRITE=1</code></td><td><code>fused_gdn_prepare.py</code> / <code>gdn.py</code></td><td><code>56.94 → 42.72 ms</code>（全行覆写跳过清零）</td></tr>
+          <tr><td><code>Q4_GDN_M4=1</code></td><td><code>fused_gdn_prepare.py</code>（M=4 分块）</td><td>端到端 <strong>+125.30 tok/s</strong></td></tr>
+          <tr><td><code>Q4_GATE_ROWS=4</code></td><td><code>moe_gate_add.py</code>（MoE Gate）</td><td><code>31.50 → 24.33 ms</code>（<strong>-7.17 ms</strong>）</td></tr>
+          <tr><td><code>Q4_Z_PAIR=1</code></td><td><code>q4_rms_z2d.py</code>（Z2D 两行合并）</td><td><code>41.07 → 36.06 ms</code>（<strong>-5.01 ms</strong>，1.14×）</td></tr>
+          <tr><td><code>Q4_POOL8=1</code></td><td><code>ops/triton/qwen4_exp/qsa.py</code>（后 2016 组 8 组向量化）</td><td>端到端 <strong>+66.98 tok/s</strong></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+</main>
+<footer><div class="foot-inner"><a href="./gbsa-direct-elf-c8.html">← Direct-ELF C8</a><a href="../index.html">返回首页</a></div></footer>
+</body>
+</html>

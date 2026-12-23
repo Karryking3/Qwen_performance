@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Direct-ELF Union GBSA C8 核链 · PR #1</title>
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg">
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<main>
+  <header>
+    <div class="eyebrow"><a href="../index.html">← 返回首页</a> · DIRECT-ELF KERNEL CHAIN</div>
+    <h1>Direct-ELF <span>Union GBSA C8</span> 核链</h1>
+    <p class="lead">P 侧主加速路径跑的是 <strong>Union GBSA C8（MXFP8 / <code>float8_e4m3fn</code>）</strong>。本方案在不修改 <code>ops-transformer</code> 主线的前提下，通过独立 ELF 旁路替换 Stage 1 / 2 / 4，混批或超长输入自动回退原厂 Union GBSA C8。</p>
+    <nav class="top-nav">
+      <a class="pr-badge" href="https://github.com/Karryking3/Qwen_performance/pull/1" target="_blank" rel="noopener">PR #1 · feat/gbsa-direct-elf-c8 ↗</a>
+      <a href="https://github.com/Karryking3/Qwen_performance/tree/main/optimizations/01-gbsa-direct-elf-c8" target="_blank" rel="noopener">浏览源码目录 ↗</a>
+    </nav>
+  </header>
+
+  <section class="prose-panel">
+    <h2>1. 三段 Direct-ELF 执行流水线</h2>
+    <div class="pipeline">
+      <div class="stage-box">
+        <div class="s-tag">STAGE 1 · KV WRITE</div>
+        <h4><code>qsa_mxfp8_kv_write_kkvv_nz.elf</code></h4>
+        <p>将 MXFP8 C8 KV 写入独立 <code>SHADOW_SLAB</code>（KKVV-NZ 16-Stripe 布局），保留原厂 <code>store_qsa_mxfp8_kv</code> 写标准 <code>BLHNC</code> 供 D 侧拉取。</p>
+      </div>
+      <div class="stage-box">
+        <div class="s-tag">STAGE 2 · UNION META</div>
+        <h4><code>gbsa_union_meta_kkvv_v8d_noksg.elf</code></h4>
+        <p>在 AIV 上完成 <code>G=4</code> query group Union 合并与块表打包（替代 AICPU Union），去 <code>KSG</code>，<code>chunk_groups=8</code> 均衡 56 核（<code>38.98 → 26.14 ms</code>）。</p>
+      </div>
+      <div class="stage-box">
+        <div class="s-tag">STAGE 4 · ATTENTION</div>
+        <h4><code>mt44_dks_v2_chunk11.elf</code></h4>
+        <p><code>DIRECT_KSCALE=1</code> 核内按页读 <code>k_scale</code>，<code>MAXTILES=44</code> 零截断，<code>MASK_CHUNK_T=11</code> 双缓冲（<code>643.14 → 603.72 ms</code>）。</p>
+      </div>
+    </div>
+    <div class="callout">
+      <strong>轻量伴生 Triton 核：</strong><code>q4_qsg_pack.py</code> 承担 <code>QSG</code> 打包（<code>12.85 µs/call</code>），使 Stage 2 保持零标量回退纯 <code>PIPE_V</code> 路径。
+    </div>
+  </section>
+
+  <section class="prose-panel">
+    <h2>2. 三项决定性突破</h2>
+    <h3>① <code>SHADOW_SLAB=1</code> 消除奇数层 HBM/L2 Bank 冲突（≈ -100.18 ms/req）</h3>
+    <p>原路径下奇数 QSA 层（<code>1,3,5,7,9</code>）的 <code>kern_kernel</code> 耗时为 <code>3,607–3,649 µs/call</code>，显著高于偶数层的 <code>2,427–2,554 µs/call</code>。分配独立 <code>uint8</code> 影子 slab <code>(num_pages, 2, 32, 2048)</code> 后，11 层全部压平至 <code>2,390–2,508 µs/call</code>，单请求总耗时直接从 <code>528.78 ms → 428.60 ms</code>。</p>
+
+    <h3>② <code>MAXTILES=44</code> 根治 128K NIAH 截断 NaN（<code>'!'</code>）</h3>
+    <p>Qwen4 词表中 <code>token 0 = '!'</code>，出现连续 <code>'!'</code> 即 argmax NaN。<code>MT=24</code>（<code>U_cap=768</code>）在 128K 稀疏组上触发截断导致 <code>NIAH FAIL</code>；升级至 <code>MT=44</code>（<code>U_cap=1408</code>）并叠 <code>MASK_CHUNK_T=11</code>（UB <code>233.80 / 256.00 KB</code>）后，全部配置稳定达成 <strong>GSM8K 5/5 + 128K NIAH 5/5（0 '!'）</strong>。</p>
+
+    <h3>③ <code>v8d_noksg</code> + 框架双端越界守卫</h3>
+    <p>混批（MTP verify + prefill，<code>B &gt; 1, seq_len &gt; 131072</code>）曾触发 <code>META_TABLE_BYTES=131072</code> UB 越界（errcode 341）。通过核内 <code>if (logical &gt; 32768) logical = 32768;</code> 与框架侧 <code>seq_lens.shape[0] != 1 or max_sl &gt; 131072</code> 自动回退原厂 Union GBSA C8，<code>c=16</code> 稳定 16/16 零失败。</p>
+  </section>
+</main>
+<footer><div class="foot-inner"><a href="../index.html">← 返回首页</a><a href="./triton-and-tgr.html">下一篇：Triton &amp; TGR →</a></div></footer>
+</body>
+</html>
