@@ -1,0 +1,362 @@
+diff --git a/tools/q4_mt44/check.py b/tools/q4_mt44/check.py
+new file mode 100644
+index 000000000..3a24e38bc
+--- /dev/null
++++ b/tools/q4_mt44/check.py
+@@ -0,0 +1,115 @@
++"""Run --npu [gdn gate lookup] inside the isolated patched checkout."""
++import os
++import statistics
++import sys
++
++
++def geometry():
++    for n in (8191, 8192):
++        for m in (1, 2, 4):
++            ids = [i for i in range(((n+m-1)//m)*m) if i < n]
++            assert ids == list(range(n))
++            assert n*16 % m == 0
++        for stride in (12288, 65536):
++            assert (n-1)*stride+8191 < 2**31
++        assert (n-1)*2048+2047 < 2**31
++    for i in (-1, 0, 6, 7, 8, 4095, 4096, 4097, 4102, 4103):
++        local = i-7 if 7 <= i < 4103 else 0
++        assert 0 <= local < 4096
++    print("row coverage, offset bounds and shard guards OK")
++
++
++def device(which):
++    import torch
++    import torch_npu  # noqa: F401
++
++    torch.manual_seed(31)
++    def rand(*shape):
++        return torch.randn(*shape, dtype=torch.bfloat16, device="npu")
++
++    def timed(fn):
++        start = torch.npu.Event(enable_timing=True)
++        end = torch.npu.Event(enable_timing=True)
++        start.record()
++        for _ in range(20):
++            fn()
++        end.record()
++        end.synchronize()
++        return start.elapsed_time(end) * 50
++
++    def compare(flag, sizes, fn, count, n, reset=lambda: None):
++        def call(mode):
++            os.environ[flag] = mode
++            reset()
++            return tuple(t.contiguous().view(torch.int16).clone() for t in fn())
++        ref = call("0")
++        for tile in sizes:
++            actual = call(tile)
++            assert len(ref) == len(actual)
++            for j, (x, y) in enumerate(zip(ref, actual)):
++                assert torch.equal(x, y), (flag, tile, n, j)
++            del actual
++            print(flag, tile, n, "bit exact", flush=True)
++            if n == 8192:
++                samples = {"0": [], tile: []}
++                for mode in ("0", tile, tile, "0", "0", tile):
++                    os.environ[flag] = mode
++                    samples[mode].append(round(timed(fn), 3))
++                delta = statistics.median(samples["0"]) - statistics.median(samples[tile])
++                print(flag, "us", samples, "projected ms saved", round(delta*count/1000, 3), flush=True)
++        os.environ[flag] = "0"
++
++    def gdn(n):
++        from vllm_ascend.ops.triton.qwen4_exp.fused_gdn_prepare import fused_gdn_prepare
++        x, ba, core = rand(n, 12288), rand(n, 64), rand(n, 32, 128)
++
++        def run():
++            return fused_gdn_prepare(x, ba, 8192, 32, 128, core_attn_out=core)
++
++        compare("Q4_GDN_ROWS", ("1", "2"), run, 480, n, lambda: core.fill_(17))
++
++    def gate(n):
++        from vllm_ascend.ops.triton.qwen4_exp.moe_gate_add import shared_expert_gate_add
++        s, g, r = rand(n, 2048), rand(n, 1), rand(n, 2048)
++        g[:4].copy_(torch.tensor([[-90.], [-0.], [0.], [90.]], device="npu"))
++        compare("Q4_GATE_ROWS", ("2", "4"), lambda: (shared_expert_gate_add(s, g, r),), 656, n)
++
++    def lookup():
++        from vllm_ascend.models.deepseek_v41.engram.npu import HostUvaBuffer
++        from vllm_ascend.ops.triton.qwen4_exp.ple_lookup_quantized import lookup_quantized
++
++        # Small artificial chunks exercise pointer-table changes in one registered mapping.
++        total, chunk = 524288, 65536
++        owner = torch.nn.Module()
++        buf = HostUvaBuffer((total, 128), torch.uint8, torch.device("npu"), "_test", owner)
++        try:
++            buf.tensor.random_(0, 127)
++            ptrs = buf.ptrs[:1] + torch.arange(0, total, chunk, device="npu", dtype=torch.int64)*128
++            scales = torch.randint(119, 135, (total, 4), dtype=torch.uint8, device="npu")
++            scales[0].copy_(torch.tensor([0, 1, 127, 255], device="npu", dtype=torch.uint8))
++            for n in (8191, 8192):
++                ids = torch.randint(7, total+7, (n, 16), dtype=torch.int64, device="npu")
++                ids[0, :8].copy_(torch.tensor([-1, 6, 7, chunk+6, chunk+7, total+6, total+7, 7], device="npu"))
++                out = torch.empty(n, 16, 128, device="npu", dtype=torch.bfloat16)
++
++                def run():
++                    lookup_quantized(ptrs, scales, ids, out, 7, total+7, chunk, is_mxfp8=True)
++                    return (out,)
++
++                compare("Q4_LOOKUP_ROWS", ("2", "4"), run, 16, n, lambda: out.fill_(17))
++        finally:
++            torch.npu.synchronize()
++            buf.close()
++
++    for name in which or ["gdn", "gate", "lookup"]:
++        if name == "lookup":
++            lookup()
++        else:
++            for n in (8191, 8192):
++                {"gdn": gdn, "gate": gate}[name](n)
++
++
++if __name__ == "__main__":
++    geometry()
++    if "--npu" in sys.argv:
++        device(sys.argv[2:])
+diff --git a/tools/q4_mt44/dispatch.py b/tools/q4_mt44/dispatch.py
+new file mode 100644
+index 000000000..86928ce02
+--- /dev/null
++++ b/tools/q4_mt44/dispatch.py
+@@ -0,0 +1,79 @@
++"""Execute the actual Python wrappers with metadata-only tensors and launch spies."""
++from __future__ import annotations
++import ast
++import os
++from pathlib import Path
++from types import SimpleNamespace
++from unittest.mock import patch
++
++root = Path(__file__).resolve().parents[2] / "vllm_ascend/ops/triton/qwen4_exp"
++calls = []
++
++
++class Kernel:
++    def __init__(self, name):
++        self.name = name
++
++    def __getitem__(self, grid):
++        return lambda *args, **kwargs: calls.append((self.name, grid))
++
++
++class Tensor:
++    device = SimpleNamespace(type="npu")
++
++    def __init__(self, shape, dtype="bf16", **kw):
++        self.shape = shape
++        self.ndim = len(shape)
++        self.dtype = dtype
++
++    def numel(self):
++        import math
++        return math.prod(self.shape)
++
++    def stride(self, i):
++        return self.shape[1] if i == 0 else 1
++
++    def is_contiguous(self):
++        return True
++
++    def contiguous(self):
++        return self
++
++    def __getitem__(self, key):
++        return self
++
++    def reshape(self, *shape):
++        return Tensor(shape)
++
++
++def wrapper(module, function):
++    tree = ast.parse((root / (module + ".py")).read_text())
++    env = dict(os=os, PLE_GROUP_SIZE=32, init_device_properties_triton=lambda: None,
++               torch=SimpleNamespace(Tensor=Tensor, empty=Tensor, empty_like=lambda x: Tensor(x.shape),
++                                     bfloat16="bf16", float16="fp16", float32="fp32",
++                                     int32="i32", int64="i64", uint8="u8"),
++               triton=SimpleNamespace(cdiv=lambda n, m: (n+m-1)//m, next_power_of_2=lambda x: 1 << (x-1).bit_length()))
++    env.update({node.name: Kernel(node.name) for node in tree.body if isinstance(node, ast.FunctionDef)})
++    tree.body = [node for node in tree.body if getattr(node, "name", None) == function]
++    exec(compile(tree, module, "exec"), env)
++    return env[function]
++
++
++gdn = wrapper("fused_gdn_prepare", "fused_gdn_prepare")
++gate = wrapper("moe_gate_add", "shared_expert_gate_add")
++lookup = wrapper("ple_lookup_quantized", "lookup_quantized")
++for n in (30, 8191, 8192):
++    for mode in ("0", "1", "2", "4"):
++        with patch.dict(os.environ, {f"Q4_{k}_ROWS": mode for k in ("GDN", "GATE", "LOOKUP")}):
++            calls.clear()
++            gdn(Tensor((n, 12288)), Tensor((n, 64)), 8192, 32, 128)
++            gate(Tensor((n, 2048)), Tensor((n, 1)), Tensor((n, 2048)))
++            lookup(Tensor((8,), "i64"), Tensor((524288, 4), "u8"), Tensor((n, 16), "i64"),
++                   Tensor((n, 16, 128)), 7, 524295, 65536, is_mxfp8=True)
++            assert len(calls) == 3
++            for (name, grid), valid, rows in zip(calls, ("12", "24", "24"), (n, n, n*16)):
++                enabled = n > 30 and mode in valid
++                assert name.startswith("_q4_") == enabled, (n, mode, name)
++                if enabled:
++                    assert grid == ((rows+int(mode)-1)//int(mode),)
++print("36 dispatch checks passed")
+diff --git a/vllm_ascend/ops/triton/qwen4_exp/fused_gdn_prepare.py b/vllm_ascend/ops/triton/qwen4_exp/fused_gdn_prepare.py
+index e37ea201a..43056cfdb 100644
+--- a/vllm_ascend/ops/triton/qwen4_exp/fused_gdn_prepare.py
++++ b/vllm_ascend/ops/triton/qwen4_exp/fused_gdn_prepare.py
+@@ -2,4 +2,6 @@
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ 
++import os
++
+ import torch
+ from vllm.triton_utils import tl, triton
+@@ -85,4 +87,21 @@ def _fused_gdn_projection_prepare_rows_kernel(
+ 
+ 
++@triton.jit
++def _q4_gdn_full_rows(qkv, b, a, core, packed, ba, ps: tl.constexpr, bs: tl.constexpr,
++                      N: tl.constexpr, M: tl.constexpr):
++    row = tl.program_id(0) * M + tl.arange(0, M)
++    live = row[:, None] < N
++    col = tl.arange(0, 8192)[None, :]
++    head = tl.arange(0, 32)[None, :]
++    out = tl.arange(0, 4096)[None, :]
++    data = tl.load(packed + row[:, None] * ps + col, live & (col < 8192), 0)
++    bv = tl.load(ba + row[:, None] * bs + head, live & (head < 32), 0)
++    av = tl.load(ba + row[:, None] * bs + head + 32, live & (head < 32), 0)
++    tl.store(qkv + row[:, None] * 8192 + col, data, live & (col < 8192))
++    tl.store(core + row[:, None] * 4096 + out, 0.0, live & (out < 4096))
++    tl.store(b + row[:, None] * 32 + head, bv, live & (head < 32))
++    tl.store(a + row[:, None] * 32 + head, av, live & (head < 32))
++
++
+ def fused_gdn_prepare(
+     mixed_qkvz: torch.Tensor,
+@@ -156,4 +175,19 @@ def fused_gdn_prepare(
+             z = mixed_qkvz[:, qkv_width:].reshape(num_tokens, num_v_heads, head_v_dim)
+             return mixed_qkv, z, b, a, core_attn_out
++        tile = os.getenv("Q4_GDN_ROWS")
++        if (
++            tile in ("1", "2") and num_tokens in (8191, 8192)
++            and (qkv_width, num_v_heads, head_v_dim) == (8192, 32, 128)
++            and mixed_qkvz.dtype == mixed_ba.dtype == torch.bfloat16
++            and mixed_qkvz.stride(1) == mixed_ba.stride(1) == 1
++            and 12288 <= mixed_qkvz.stride(0) <= 65536 and 64 <= mixed_ba.stride(0) <= 65536
++        ):
++            m = int(tile)
++            _q4_gdn_full_rows[(triton.cdiv(num_tokens, m),)](
++                mixed_qkv, b, a, core_attn_out, mixed_qkvz, mixed_ba,
++                mixed_qkvz.stride(0), mixed_ba.stride(0), num_tokens, m, num_warps=1,
++            )
++            z = mixed_qkvz[:, qkv_width:].reshape(num_tokens, num_v_heads, head_v_dim)
++            return mixed_qkv, z, b, a, core_attn_out
+         block_size = 1024
+         core_width = num_v_heads * head_v_dim
+diff --git a/vllm_ascend/ops/triton/qwen4_exp/moe_gate_add.py b/vllm_ascend/ops/triton/qwen4_exp/moe_gate_add.py
+index 610258422..27152a929 100644
+--- a/vllm_ascend/ops/triton/qwen4_exp/moe_gate_add.py
++++ b/vllm_ascend/ops/triton/qwen4_exp/moe_gate_add.py
+@@ -2,4 +2,6 @@
+ """Shared-expert output gate and routed-output addition."""
+ 
++import os
++
+ import torch
+ from vllm.triton_utils import tl, triton
+@@ -56,4 +58,18 @@ def _shared_expert_gate_add_rows_kernel(
+ 
+ 
++@triton.jit
++def _q4_gate_rows(s, g, r, out, N: tl.constexpr, M: tl.constexpr):
++    row = tl.program_id(0) * M + tl.arange(0, M)
++    col = tl.arange(0, 2048)
++    offset = row[:, None] * 2048 + col[None, :]
++    mask = (row[:, None] < N) & (col[None, :] < 2048)
++    gate = tl.load(g + row, row < N, 0).to(tl.float32)
++    shared = tl.load(s + offset, mask, 0).to(tl.float32)
++    routed = tl.load(r + offset, mask, 0).to(tl.float32)
++    scale = tl.sigmoid(gate).to(tl.bfloat16).to(tl.float32)
++    gated = (shared * scale[:, None]).to(tl.bfloat16).to(tl.float32)
++    tl.store(out + offset, gated + routed, mask)
++
++
+ def shared_expert_gate_add(shared: torch.Tensor, gate: torch.Tensor, routed: torch.Tensor) -> torch.Tensor:
+     """Return sigmoid(gate) * shared + routed, retaining intermediate rounding.
+@@ -90,4 +106,15 @@ def shared_expert_gate_add(shared: torch.Tensor, gate: torch.Tensor, routed: tor
+             )
+             return output
++        tile = os.getenv("Q4_GATE_ROWS")
++        if (
++            tile in ("2", "4") and rows in (8191, 8192) and width == 2048
++            and shared.dtype == torch.bfloat16 and shared.is_contiguous()
++            and gate.is_contiguous() and routed.is_contiguous()
++        ):
++            m = int(tile)
++            _q4_gate_rows[(triton.cdiv(rows, m),)](
++                shared, gate, routed, output, rows, m, num_warps=1, enable_fp_fusion=False,
++            )
++            return output
+         block = 1024
+         _shared_expert_gate_add_kernel[(rows, triton.cdiv(width, block))](
+diff --git a/vllm_ascend/ops/triton/qwen4_exp/ple_lookup_quantized.py b/vllm_ascend/ops/triton/qwen4_exp/ple_lookup_quantized.py
+index ad44cc719..ea265df4d 100644
+--- a/vllm_ascend/ops/triton/qwen4_exp/ple_lookup_quantized.py
++++ b/vllm_ascend/ops/triton/qwen4_exp/ple_lookup_quantized.py
+@@ -2,4 +2,6 @@
+ """Gather and dequantize INT8/MXFP8 PLE rows from registered host memory."""
+ 
++import os
++
+ import torch
+ from vllm.triton_utils import tl, triton
+@@ -70,4 +72,31 @@ def _lookup_quantized(
+ 
+ 
++@triton.jit
++def _q4_ple_rows(ptrs, scales, ids, output, start, end, CHUNK: tl.constexpr, M: tl.constexpr):
++    # Issue independent host reads before decoding any of the rows.
++    cols = tl.arange(0, 128)
++    groups = tl.arange(0, 4)
++    first = tl.program_id(0) * M
++    bits = ()
++    exps = ()
++    for j in tl.static_range(M):
++        index = tl.load(ids + first + j).to(tl.int64)
++        owned = (index >= start) & (index < end)
++        local = tl.where(owned, index - start, 0)
++        base = tl.load(ptrs + local // CHUNK).to(tl.pointer_type(tl.uint8))
++        raw = tl.load(base + (local % CHUNK) * 128 + cols, owned & (cols < 128), 0)
++        exp = tl.load(scales + local * 4 + groups, owned & (groups < 4), 127)
++        bits += (raw,)
++        exps += (exp,)
++    for j in tl.static_range(M):
++        v = bits[j].to(tl.float8e4nv, bitcast=True).to(tl.float32)
++        e = exps[j].to(tl.int32)
++        scale = (e << 23).to(tl.float32, bitcast=True)
++        scale = tl.where(e == 0, 5.877471754111438e-39, scale)
++        scale = tl.where(e == 255, float("nan"), scale)
++        result = (v.reshape(4, 32) * scale[:, None]).reshape(128)
++        tl.store(output + (first + j) * 128 + cols, result)
++
++
+ def lookup_quantized(code_chunk_ptrs, scales, embedding_ids, output, shard_start, shard_end, chunk_rows, *, is_mxfp8):
+     """Write selected group-32 host rows into a separate contiguous BF16 output.
+@@ -116,4 +145,13 @@ def lookup_quantized(code_chunk_ptrs, scales, embedding_ids, output, shard_start
+     # These properties do not select the fixed tile size in this kernel.
+     init_device_properties_triton()
++    tile = os.getenv("Q4_LOOKUP_ROWS")
++    if (tile in ("2", "4") and is_mxfp8 and width == 128
++            and embedding_ids.shape in ((8192, 16), (8191, 16))):
++        m = int(tile)
++        _q4_ple_rows[(embedding_ids.numel() // m,)](
++            code_chunk_ptrs, scales, embedding_ids.contiguous(), output, shard_start,
++            shard_end, chunk_rows, m, num_warps=1,
++        )
++        return
+     _lookup_quantized[(embedding_ids.numel(),)](
+         code_chunk_ptrs,

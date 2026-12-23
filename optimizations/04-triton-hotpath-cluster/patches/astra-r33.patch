@@ -1,0 +1,332 @@
+diff --git a/tools/q4_r33/check.py b/tools/q4_r33/check.py
+new file mode 100644
+index 000000000..2f9422181
+--- /dev/null
++++ b/tools/q4_r33/check.py
+@@ -0,0 +1,114 @@
++"""NPU-only paired checks. Run separately for gdn, z, index. Optional second argument selects tile or warps."""
++import importlib.util
++import os
++import statistics
++import sys
++from unittest.mock import patch
++
++import torch
++import torch_npu  # noqa: F401
++
++
++def rand(*shape):
++    return torch.randn(*shape, device="npu", dtype=torch.bfloat16)
++
++
++def bench(run, count, n):
++    def event(mode):
++        start = torch.npu.Event(enable_timing=True)
++        end = torch.npu.Event(enable_timing=True)
++        start.record()
++        for _ in range(20):
++            run(mode)
++        end.record()
++        end.synchronize()
++        return start.elapsed_time(end) * 50
++
++    a = run(False)
++    b = run(True)
++    assert len(a) == len(b)
++    for i, (x, y) in enumerate(zip(a, b)):
++        assert torch.equal(x.contiguous().view(torch.int16), y.contiguous().view(torch.int16)), (n, i)
++    print(n, "bit exact", flush=True)
++    if n == 8192:
++        samples = [[], []]
++        for mode in (0, 1, 1, 0, 0, 1):
++            samples[mode].append(round(event(mode), 3))
++        delta = statistics.median(samples[0]) - statistics.median(samples[1])
++        print("us baseline/candidate", samples, "projected ms", round(delta*count/1000, 3))
++
++
++def gdn(n, tile):
++    from vllm_ascend.ops.triton.qwen4_exp.fused_gdn_prepare import fused_gdn_prepare
++    x, ba = rand(n, 12288), rand(n, 64)
++    cores = [rand(n, 32, 128), rand(n, 32, 128)]
++    for c in cores:
++        c.fill_(17)
++    os.environ["Q4_GDN_ROWS"] = "2"
++    warps = os.getenv("Q4_GDN_WARPS", "1")
++
++    def run(mode):
++        os.environ["Q4_GDN_M4"] = "1" if mode and tile == "4" else "0"
++        os.environ["Q4_GDN_WARPS"] = warps if mode else "1"
++        return fused_gdn_prepare(x, ba, 8192, 32, 128, core_attn_out=cores[mode], overwrite_all=bool(mode))[:4]
++
++    bench(run, 480, n)
++    assert (cores[0] == 0).all() and (cores[1] == 17).all()
++    # Exercise the actual ALL14 gated normalization writer on both initial states.
++    mod = load_z()
++    values, weight = rand(n*32, 128), rand(128)
++    os.environ["Q4_Z_PAIR"] = "0"
++    for c in cores:
++        out = c.view(-1, 128)
++        result = mod.try_z2d(values, weight, None, 1e-6, z=x[:, 8192:].view(n, 32, 128),
++                             out=out, is_rms_norm=True, activation="sigmoid", bt=2, warps=4)
++        assert result[0].data_ptr() == out.data_ptr()
++    assert torch.equal(cores[0].view(torch.int16), cores[1].view(torch.int16))
++    fused_gdn_prepare(x, ba, 8192, 32, 128, core_attn_out=cores[1])
++    assert (cores[1] == 0).all()
++
++
++def load_z():
++    if os.getenv("Q4_Z_SOURCE"):
++        spec = importlib.util.spec_from_file_location("z33", os.environ["Q4_Z_SOURCE"])
++        mod = importlib.util.module_from_spec(spec)
++        sys.modules["z33"] = mod
++        spec.loader.exec_module(mod)
++    else:
++        from vllm_ascend.ops.triton import q4_rms_z2d as mod
++    return mod
++
++
++def z(n, tile):
++    mod = load_z()
++    assert hasattr(mod, "_q4_z_pair")
++    x, w = rand(n*32, 128), rand(128)
++    gate = rand(n, 12288)[:, 8192:].view(n, 32, 128)
++
++    def run(mode):
++        os.environ["Q4_Z_PAIR"] = tile if mode else "0"
++        y, _, r = mod.try_z2d(x, w, None, 1e-6, z=gate, is_rms_norm=True, activation="sigmoid", bt=2, warps=4)
++        return y, r
++
++    bench(run, 480, n)
++
++
++def index(n, tile):
++    from vllm_ascend.ops.triton.linearnorm import qsa_rmsnorm_mrope as mod
++    x, w, packed = rand(n, 4, 128), rand(128), rand(n, 64)
++    assert hasattr(mod, "_q4_index_rows")
++
++    def run(mode):
++        os.environ["Q4_INDEX_ROWS"] = tile if mode else "0"
++        return (mod.triton_qsa_rmsnorm_mrope(x, w, packed, 1e-6, [], 64),)
++
++    with patch.object(mod, "prepared_rows", lambda *args: packed):
++        bench(run, 160, n)
++
++
++if __name__ == "__main__":
++    torch.manual_seed(33)
++    name, tile = sys.argv[1:3]
++    assert tile in {"gdn": ("2", "4"), "z": ("1", "2", "4"), "index": ("4", "8")}[name]
++    for n in (8191, 8192):
++        globals()[name](n, tile)
+diff --git a/tools/q4_r33/guards.py b/tools/q4_r33/guards.py
+new file mode 100644
+index 000000000..a8c7c564f
+--- /dev/null
++++ b/tools/q4_r33/guards.py
+@@ -0,0 +1,41 @@
++"""Execute the real packed wrapper against fake metadata, without vLLM or a device."""
++from __future__ import annotations
++import ast
++from pathlib import Path
++from types import SimpleNamespace as NS
++from unittest.mock import patch
++
++src = Path(__file__).resolve().parents[2] / "vllm_ascend/attention/gdn.py"
++tree = ast.parse(src.read_text())
++name = "qwen_gdn_packed_attention_core_norm_with_output"
++tree.body = [fn for fn in tree.body if getattr(fn, "name", None) == name]
++layer = NS(key_dim=2048, value_dim=4096, tp_size=1, num_v_heads=32, head_v_dim=128,
++           prefix="g", out_proj=NS(), _forward_core=lambda *a, **kw: None)
++ctx = NS(no_compile_layers={"g": layer})
++torch = NS(npu=NS(is_current_stream_capturing=lambda: capture))
++GDNAttentionMetadata = NS
++seen = []
++
++
++def fused_gdn_prepare(*args, **kwargs):
++    seen.append(kwargs["overwrite_all"])
++    return (None,)*5
++
++
++def get_forward_context():
++    return ctx
++
++
++exec(compile(tree, str(src), "exec"))
++for n in (8191, 8192, 30):
++    for mode in ("0", "1"):
++        for case in ("single", "mixed", "pad", "verify", "pcp", "capture", "missing", "multi"):
++            capture = case == "capture"
++            layer.out_proj.pcp_group = 1 if case == "pcp" else None
++            md = NS(num_actual_tokens=n-int(case == "pad"), num_prefills=1+int(case == "multi"),
++                    num_decodes=int(case == "mixed"), num_spec_decodes=int(case == "verify"))
++            ctx.attn_metadata = None if case == "missing" else {"g": md}
++            with patch.dict("os.environ", Q4_GDN_OVERWRITE=mode):
++                globals()[name](NS(shape=(n, 12288)), None, None, "g", False)
++            assert seen[-1] == (mode == "1" and case == "single" and n > 30), (n, mode, case)
++print(len(seen), "overwrite guard checks passed")
+diff --git a/vllm_ascend/attention/gdn.py b/vllm_ascend/attention/gdn.py
+index d77ddf98f..af1840f96 100644
+--- a/vllm_ascend/attention/gdn.py
++++ b/vllm_ascend/attention/gdn.py
+@@ -1447,4 +1447,17 @@ def qwen_gdn_packed_attention_core_norm_with_output(
+     layer = get_forward_context().no_compile_layers[layer_name]
+     qkv_width = (layer.key_dim * 2 + layer.value_dim) // layer.tp_size
++    # Only the non-scatter path writes directly into all actual output rows.
++    import os
++
++    overwrite = False
++    # The packed caller passes is_prefill=False even for prefill. Check live metadata.
++    if os.getenv("Q4_GDN_OVERWRITE") == "1" and mixed_qkvz.shape[0] in (8191, 8192):
++        metadata = get_forward_context().attn_metadata
++        md = metadata.get(layer.prefix) if isinstance(metadata, dict) else None
++        overwrite = (
++            isinstance(md, GDNAttentionMetadata) and md.num_actual_tokens == mixed_qkvz.shape[0]
++            and md.num_prefills == 1 and md.num_decodes == 0 and md.num_spec_decodes == 0
++            and getattr(layer.out_proj, "pcp_group", None) is None and not torch.npu.is_current_stream_capturing()
++        )
+     mixed_qkv, z, b, a, _ = fused_gdn_prepare(
+         mixed_qkvz,
+@@ -1454,4 +1467,5 @@ def qwen_gdn_packed_attention_core_norm_with_output(
+         layer.head_v_dim,
+         core_attn_out=core_attn_out,
++        overwrite_all=overwrite,
+     )
+     layer._forward_core(mixed_qkv, b, a, core_attn_out, z=z)
+diff --git a/vllm_ascend/ops/triton/qwen4_exp/fused_gdn_prepare.py b/vllm_ascend/ops/triton/qwen4_exp/fused_gdn_prepare.py
+index 43056cfdb..0fb9275fb 100644
+--- a/vllm_ascend/ops/triton/qwen4_exp/fused_gdn_prepare.py
++++ b/vllm_ascend/ops/triton/qwen4_exp/fused_gdn_prepare.py
+@@ -89,5 +89,5 @@ def _fused_gdn_projection_prepare_rows_kernel(
+ @triton.jit
+ def _q4_gdn_full_rows(qkv, b, a, core, packed, ba, ps: tl.constexpr, bs: tl.constexpr,
+-                      N: tl.constexpr, M: tl.constexpr):
++                      N: tl.constexpr, M: tl.constexpr, CLEAR: tl.constexpr):
+     row = tl.program_id(0) * M + tl.arange(0, M)
+     live = row[:, None] < N
+@@ -99,5 +99,6 @@ def _q4_gdn_full_rows(qkv, b, a, core, packed, ba, ps: tl.constexpr, bs: tl.cons
+     av = tl.load(ba + row[:, None] * bs + head + 32, live & (head < 32), 0)
+     tl.store(qkv + row[:, None] * 8192 + col, data, live & (col < 8192))
+-    tl.store(core + row[:, None] * 4096 + out, 0.0, live & (out < 4096))
++    if CLEAR:
++        tl.store(core + row[:, None] * 4096 + out, 0.0, live & (out < 4096))
+     tl.store(b + row[:, None] * 32 + head, bv, live & (head < 32))
+     tl.store(a + row[:, None] * 32 + head, av, live & (head < 32))
+@@ -111,9 +112,10 @@ def fused_gdn_prepare(
+     head_v_dim: int,
+     core_attn_out: torch.Tensor | None = None,
++    *, overwrite_all: bool = False,
+ ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+     """Split packed QKVZ/BA projections and zero the padded GDN output.
+ 
+     QKV, B, and A are materialized because their consumers require dense rows.
+-    Z remains a view over the packed projection. The output buffer is fully
++    Z remains a view over the packed projection. Unless the caller guarantees full overwrite, the output buffer is fully
+     initialized so graph-padding rows remain deterministic when the GDN core
+     only writes ``num_actual_tokens`` rows.
+@@ -183,8 +185,10 @@ def fused_gdn_prepare(
+             and 12288 <= mixed_qkvz.stride(0) <= 65536 and 64 <= mixed_ba.stride(0) <= 65536
+         ):
+-            m = int(tile)
++            m = 4 if os.getenv("Q4_GDN_M4") == "1" else int(tile)
++            w = os.getenv("Q4_GDN_WARPS", "1")
++            warps = int(w) if w in ("1", "2", "4") else 1
+             _q4_gdn_full_rows[(triton.cdiv(num_tokens, m),)](
+                 mixed_qkv, b, a, core_attn_out, mixed_qkvz, mixed_ba,
+-                mixed_qkvz.stride(0), mixed_ba.stride(0), num_tokens, m, num_warps=1,
++                mixed_qkvz.stride(0), mixed_ba.stride(0), num_tokens, m, not overwrite_all, num_warps=warps,
+             )
+             z = mixed_qkvz[:, qkv_width:].reshape(num_tokens, num_v_heads, head_v_dim)
+diff --git a/vllm_ascend/ops/triton/linearnorm/qsa_rmsnorm_mrope.py b/vllm_ascend/ops/triton/linearnorm/qsa_rmsnorm_mrope.py
+index e9f0dac55..87d6485ec 100644
+--- a/vllm_ascend/ops/triton/linearnorm/qsa_rmsnorm_mrope.py
++++ b/vllm_ascend/ops/triton/linearnorm/qsa_rmsnorm_mrope.py
+@@ -1,2 +1,4 @@
++import os
++
+ import torch
+ from vllm.triton_utils import tl, triton
+@@ -119,4 +121,29 @@ def _qsa_rmsnorm_mrope_kernel(
+ 
+ 
++@triton.jit
++def _q4_index_rows(X, W, C, Y, SX, SY, N: tl.constexpr, M: tl.constexpr, EPS: tl.constexpr):
++    t = tl.program_id(0) * M + tl.arange(0, M)
++    col = tl.arange(0, 512)
++    ok = (t[:, None] < N) & (col[None, :] < 512)
++    x = tl.load(X + t[:, None] * SX + col[None, :], ok, 0).reshape(M * 4, 128).to(tl.float32)
++    w = tl.load(W + tl.arange(0, 128)).to(tl.float32) + 1.0
++    inv = tl.rsqrt(tl.sum(x * x, axis=1) / 128 + EPS)
++    norm = (x * inv[:, None] * w[None, :]).to(tl.bfloat16)
++    d = tl.arange(0, 32)
++    addr = C + t[:, None] * 64 + d[None, :]
++    valid = (t[:, None] < N) & (d[None, :] < 32)
++    c = tl.load(addr, valid, 0).to(tl.float32)
++    s = tl.load(addr + 32, valid, 0).to(tl.float32)
++    cos = tl.broadcast_to(c[:, None, :], (M, 4, 32)).reshape(M * 4, 32)
++    sin = tl.broadcast_to(s[:, None, :], (M, 4, 32)).reshape(M * 4, 32)
++    a = extract_slice(norm, offsets=(0, 0), sizes=(M * 4, 32), strides=(1, 1))
++    b = extract_slice(norm, offsets=(0, 32), sizes=(M * 4, 32), strides=(1, 1))
++    first = ((a * cos).to(tl.bfloat16) - (b * sin).to(tl.bfloat16)).to(tl.bfloat16)
++    second = ((b * cos).to(tl.bfloat16) + (a * sin).to(tl.bfloat16)).to(tl.bfloat16)
++    out = insert_slice(norm, first, offsets=(0, 0), sizes=(M * 4, 32), strides=(1, 1))
++    out = insert_slice(out, second, offsets=(0, 32), sizes=(M * 4, 32), strides=(1, 1))
++    tl.store(Y + t[:, None] * SY + col[None, :], out.reshape(M, 512), ok)
++
++
+ def triton_qsa_rmsnorm_mrope(
+     tensor: torch.Tensor,
+@@ -161,4 +188,13 @@ def triton_qsa_rmsnorm_mrope(
+     if not num_tokens:
+         return output
++    tile = os.getenv("Q4_INDEX_ROWS")
++    if (tile in ("4", "8") and packed is not None and (num_heads, head_dim) == (4, 128)
++            and tensor.stride(1) == output.stride(1) == 128 and weight.stride(0) == 1
++            and tensor.stride(0) <= 65536 and packed.is_contiguous()):
++        m = int(tile)
++        _q4_index_rows[(triton.cdiv(num_tokens, m),)](
++            tensor, weight, packed, output, tensor.stride(0), output.stride(0), num_tokens, m, eps, num_warps=1,
++        )
++        return output
+     # Amortize the position/cache reads while keeping each program's UB small.
+     block_heads = min(4, triton.next_power_of_2(num_heads))
+diff --git a/vllm_ascend/ops/triton/q4_rms_z2d.py b/vllm_ascend/ops/triton/q4_rms_z2d.py
+index 514142f4f..13104c844 100644
+--- a/vllm_ascend/ops/triton/q4_rms_z2d.py
++++ b/vllm_ascend/ops/triton/q4_rms_z2d.py
+@@ -1,4 +1,5 @@
+ """Load from disk and bind make_hot(original) to the worker's actual call site."""
+ import inspect
++import os
+ from functools import wraps
+ 
+@@ -25,4 +26,20 @@ def _q4_rms_z2d(X, Z, W, Y, R, eps, TOKENS: tl.constexpr, BT: tl.constexpr):
+ 
+ 
++@triton.jit
++def _q4_z_pair(X, Z, W, Y, R, eps, N: tl.constexpr):
++    t = tl.program_id(0) * 2 + tl.arange(0, 2)
++    lane = tl.arange(0, 4096)
++    mask = (t[:, None] < N) & (lane[None, :] < 4096)
++    off = t[:, None] * 4096 + lane[None, :]
++    x = tl.load(X + off, mask, 0).reshape(64, 128).to(tl.float32)
++    z = tl.load(Z + t[:, None] * 12288 + lane[None, :], mask, 0).reshape(64, 128).to(tl.float32)
++    w = tl.load(W + tl.arange(0, 128)).to(tl.float32)
++    r = 1.0 / tl.sqrt(tl.sum(x * x, axis=1) / 128 + eps)
++    y = (x * r[:, None]) * w[None, :]
++    tl.store(Y + off, (y * tl.sigmoid(z)).reshape(2, 4096), mask)
++    h = tl.program_id(0) * 64 + tl.arange(0, 64)
++    tl.store(R + h, r, h < N * 32)
++
++
+ def try_z2d(x, weight, bias, eps, z=None, out=None, group_size=None, norm_before_gate=True,
+             is_rms_norm=False, activation="swish", *, bt=1, warps=4):
+@@ -43,4 +60,8 @@ def try_z2d(x, weight, bias, eps, z=None, out=None, group_size=None, norm_before
+     r = torch.empty((x.shape[0],), dtype=torch.float32, device=x.device)
+     tokens = z.shape[0]
++    pair = os.getenv("Q4_Z_PAIR")
++    if pair in ("1", "2", "4"):
++        _q4_z_pair[(triton.cdiv(tokens, 2),)](x, z, weight, out, r, eps, tokens, num_warps=int(pair))
++        return out, None, r
+     _q4_rms_z2d[(triton.cdiv(tokens, bt),)](x, z, weight, out, r, eps, tokens, bt, num_warps=warps)
+     return out, None, r

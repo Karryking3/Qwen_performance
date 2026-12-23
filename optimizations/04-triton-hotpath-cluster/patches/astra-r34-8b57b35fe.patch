@@ -1,0 +1,294 @@
+diff --git a/tools/q4_r34/check.py b/tools/q4_r34/check.py
+new file mode 100644
+index 000000000..e619eec78
+--- /dev/null
++++ b/tools/q4_r34/check.py
+@@ -0,0 +1,145 @@
++"""CPU: python3 tools/q4_r34/check.py. NPU: append split, pool, pack, index, z or gdn."""
++import os
++import statistics
++import sys
++from unittest.mock import patch
++
++
++def geometry():
++    q = [h*512+d for h in range(16) for d in range(256)]
++    assert sorted(q+[v+256 for v in q]+list(range(8192, 9216))) == list(range(9216))
++    for n in (8191, 8192):
++        assert [r for i in range(512) for r in range(16*i, 16*i+16) if r < n] == list(range(n))
++        for phase in range(4):
++            dst = list(range(32)) + [(i+4)*8+j for i in range(252) for j in range(8)]
++            assert dst == list(range(2048))
++            ends = [i*4+3-phase for i in dst]
++            assert [r for r in ends if r < n] == [r for r in range(n) if (r+phase+1)%4 == 0]
++            assert all(3 <= min(r, n-1) < n for r in ends[32:])
++    print("QKV partition, pack tail and eight compact schedules OK")
++
++
++def compare(run, base, tile, calls, n, timed=True):
++    a = run(base)
++    b = run(tile)
++    assert len(a) == len(b)
++    for i, (x, y) in enumerate(zip(a, b)):
++        assert x.shape == y.shape and x.dtype == y.dtype
++        assert torch.equal(x.contiguous().view(torch.uint8), y.contiguous().view(torch.uint8)), (n, i)
++    print(n, base, tile, "exact", flush=True)
++    del a, b
++    if n != 8192 or not timed:
++        return
++    times = {base: [], tile: []}
++    for mode in (base, tile, tile, base, base, tile):
++        start = torch.npu.Event(enable_timing=True)
++        end = torch.npu.Event(enable_timing=True)
++        start.record()
++        for _ in range(20):
++            run(mode)
++        end.record()
++        end.synchronize()
++        times[mode].append(round(start.elapsed_time(end)*50, 3))
++    delta = statistics.median(times[base])-statistics.median(times[tile])
++    print("us", times, "projected ms saved", round(delta*calls/1000, 3), flush=True)
++
++
++def rand(*shape):
++    return torch.randn(*shape, device="npu", dtype=torch.bfloat16)
++
++
++def split(n):
++    from vllm_ascend.ops.triton.linearnorm import split_qkv_rmsnorm_mrope as mod
++    x, w, k, rows = rand(n, 9216), rand(256), rand(256), rand(n, 64)
++    pos = torch.arange(n, device="npu")
++    assert hasattr(mod, "_q4_split_direct")
++
++    def run(mode):
++        os.environ["Q4_SPLIT_DIRECT"] = mode
++        return mod.triton_split_qkv_rmsnorm_mrope(x, w, k, rows, 16, 2, 256, 1e-6, [11, 11, 10],
++                                                   True, rope_dim=64, has_gate=True, positions=pos)
++    with patch.object(mod, "prepared_rows", lambda *args: rows):
++        compare(run, "0", "1", 160, n)
++
++
++def pool(n):
++    from vllm_ascend.ops.triton.qwen4_exp import qsa
++    assert hasattr(qsa, "_q4_pool8")
++    for phase in range(4):
++        logical = torch.arange(n, dtype=torch.int64) + 8 + phase
++        slots = torch.where(logical % 4 == 3, (logical // 4 * 73) % 4096, -1)
++        slots[132:155] = -1
++        args = (rand(n, 1, 128), torch.randint(16384, (n, 1, 3), device="npu"), rand(2, 8, 1, 128),
++                torch.tensor([[1]], dtype=torch.int32, device="npu"), torch.zeros(n, dtype=torch.int32, device="npu"),
++                torch.tensor([0, n], dtype=torch.int32, device="npu"), logical.npu(), slots.npu(), 4,
++                torch.randint(16384, (2, 8, 1, 3), device="npu"))
++
++        def run(mode):
++            os.environ["Q4_POOL8"] = mode
++            out = args[7].new_empty((2048,))
++            return (*qsa.qsa_compress_groups_with_ratio(*args, compact_slots=out), out)
++        compare(run, "0", "1", 160, n, phase == 0)
++
++
++def pack(n):
++    from vllm_ascend.ops.triton.qwen4_exp import qsa
++    os.environ["Q4_PACK8"] = "1"
++    ids = torch.randint(32768, (n, 512), device="npu", dtype=torch.int32)
++    req = torch.zeros(n, dtype=torch.int32, device="npu")
++    req[-2:] = -1
++    pos = torch.arange(n, device="npu") + (122880 if n == 8192 else 0)
++    seq = (pos[-1:]+1).int()
++    outs = {m: torch.full((n, 520), 173, device="npu", dtype=torch.int32) for m in ("0", "1")}
++
++    def run(mode):
++        os.environ["Q4_PACK16"] = mode
++        qsa.pack_qsa_group_indices_npu(ids, pos, seq, req, 4, 2048, outs[mode][:, :515])
++        return (outs[mode],)
++    compare(run, "0", "1", 176, n)
++
++
++def index(n):
++    from vllm_ascend.ops.triton.linearnorm import qsa_rmsnorm_mrope as mod
++    x, w, rows = rand(n, 4, 128), rand(128), rand(n, 64)
++    def run(mode):
++        os.environ["Q4_INDEX_ROWS"] = mode
++        return (mod.triton_qsa_rmsnorm_mrope(x, w, rows, 1e-6, [], 64),)
++    with patch.object(mod, "prepared_rows", lambda *args: rows):
++        compare(run, "4", "8", 160, n)
++
++
++def z(n):
++    import runpy
++    from pathlib import Path
++    mod = runpy.run_path(str(Path(__file__).resolve().parents[1] / "q4_r33/check.py"))["load_z"]()
++    x, w = rand(n*32, 128), rand(128)
++    gate = rand(n, 12288)[:, 8192:].view(n, 32, 128)
++    def run(mode):
++        os.environ["Q4_Z_PAIR"] = mode
++        y, _, r = mod.try_z2d(x, w, None, 1e-6, z=gate, is_rms_norm=True, activation="sigmoid", bt=2, warps=4)
++        return y, r
++    compare(run, "1", target, 480, n)
++
++
++def gdn(n):
++    from vllm_ascend.ops.triton.qwen4_exp.fused_gdn_prepare import fused_gdn_prepare
++    os.environ["Q4_GDN_ROWS"] = "2"
++    x, ba = rand(n, 12288), rand(n, 64)
++    cores = {m: torch.full((n, 32, 128), 17, device="npu", dtype=torch.bfloat16) for m in ("1", target)}
++    def run(mode):
++        os.environ["Q4_GDN_WARPS"] = mode
++        return fused_gdn_prepare(x, ba, 8192, 32, 128, core_attn_out=cores[mode], overwrite_all=True)
++    compare(run, "1", target, 480, n)
++    assert (cores[target] == 17).all()
++
++
++if __name__ == "__main__":
++    geometry()
++    if len(sys.argv) > 1:
++        import torch
++        import torch_npu  # noqa: F401
++        torch.manual_seed(34)
++        target = sys.argv[2] if len(sys.argv) > 2 else "2"
++        assert target in ("2", "4")
++        for n in (8191, 8192):
++            dict(split=split, pool=pool, pack=pack, index=index, z=z, gdn=gdn)[sys.argv[1]](n)
+diff --git a/vllm_ascend/ops/triton/linearnorm/split_qkv_rmsnorm_mrope.py b/vllm_ascend/ops/triton/linearnorm/split_qkv_rmsnorm_mrope.py
+index a10daa5d9..b4c45a637 100644
+--- a/vllm_ascend/ops/triton/linearnorm/split_qkv_rmsnorm_mrope.py
++++ b/vllm_ascend/ops/triton/linearnorm/split_qkv_rmsnorm_mrope.py
+@@ -17,4 +17,6 @@
+ 
+ 
++import os
++
+ import torch
+ from vllm.triton_utils import tl, triton
+@@ -336,4 +338,41 @@ def split_qkv_rmsnorm_mrope_kernel(
+ 
+ 
++@triton.jit
++def _q4_rotate(x, w, c, s, H: tl.constexpr, EPS: tl.constexpr):
++    inv = 1 / tl.sqrt(tl.sum(x * x, axis=1) / 256 + EPS)
++    norm = (x * inv[:, None]) * w[None, :]
++    a = extract_slice(norm, offsets=(0, 0), sizes=(H, 32), strides=(1, 1))
++    b = extract_slice(norm, offsets=(0, 32), sizes=(H, 32), strides=(1, 1))
++    lo = (-b) * s[None, :] + a * c[None, :]
++    hi = a * s[None, :] + b * c[None, :]
++    out = insert_slice(norm, lo, offsets=(0, 0), sizes=(H, 32), strides=(1, 1))
++    return insert_slice(out, hi, offsets=(0, 32), sizes=(H, 32), strides=(1, 1))
++
++
++@triton.jit
++def _q4_split_direct(X, WQ, WK, C, Q, K, V, G, EPS: tl.constexpr):
++    t = tl.program_id(0)
++    d = tl.arange(0, 256)
++    qh = tl.arange(0, 16)
++    kh = tl.arange(0, 2)
++    lane = tl.arange(0, 32)
++    row = X + t * 9216
++    qoff = qh[:, None] * 512 + d[None, :]
++    koff = kh[:, None] * 256 + d[None, :]
++    q = tl.load(row + qoff).to(tl.float32)
++    k = tl.load(row + 8192 + koff).to(tl.float32)
++    gate = tl.load(row + qoff + 256)
++    v = tl.load(row + 8704 + koff)
++    wq = (tl.load(WQ + d).to(tl.float32) + 1.0).to(WQ.dtype.element_ty)
++    wk = (tl.load(WK + d).to(tl.float32) + 1.0).to(WK.dtype.element_ty)
++    c = tl.load(C + t * 64 + lane).to(tl.float32)
++    s = tl.load(C + t * 64 + lane + 32).to(tl.float32)
++    qdst = t * 4096 + qh[:, None] * 256 + d[None, :]
++    tl.store(G + qdst, gate)
++    tl.store(V + t * 512 + koff, v)
++    tl.store(Q + qdst, _q4_rotate(q, wq, c, s, 16, EPS))
++    tl.store(K + t * 512 + koff, _q4_rotate(k, wk, c, s, 2, EPS))
++
++
+ def triton_split_qkv_rmsnorm_mrope(
+     qkv: torch.Tensor,
+@@ -416,4 +455,13 @@ def triton_split_qkv_rmsnorm_mrope(
+     if packed is not None:
+         cos_sin = packed
++    if (
++        packed is not None and packed.is_contiguous() and has_gate and q_bias is None and k_bias is None
++        and (num_q_heads, num_kv_heads, head_size, rope_dim) == (16, 2, 256, 64)
++        and qkv.dtype == torch.bfloat16 and os.getenv("Q4_SPLIT_DIRECT") == "1"
++    ):
++        _q4_split_direct[(num_tokens,)](
++            qkv, q_weight, k_weight, packed, q_output, k_output, v_output, gate_output, eps, num_warps=1,
++        )
++        return q_output, k_output, v_output, gate_output
+     split_qkv_rmsnorm_mrope_kernel[(block_dim,)](
+         qkv,
+diff --git a/vllm_ascend/ops/triton/qwen4_exp/qsa.py b/vllm_ascend/ops/triton/qwen4_exp/qsa.py
+index e1b560c13..6734b4148 100644
+--- a/vllm_ascend/ops/triton/qwen4_exp/qsa.py
++++ b/vllm_ascend/ops/triton/qwen4_exp/qsa.py
+@@ -31,6 +31,6 @@ _INDEXER_LARGE_TILE_THRESHOLD = 1024
+ 
+ @triton.jit
+-def _q4_pack8(groups, positions, lengths, requests, out, n, gs, os_row):
+-    rows = tl.program_id(0) * 8 + tl.arange(0, 8)
++def _q4_pack8(groups, positions, lengths, requests, out, n, gs, os_row, M: tl.constexpr = 8):
++    rows = tl.program_id(0) * M + tl.arange(0, M)
+     live = rows < n
+     r = tl.minimum(rows, n - 1)
+@@ -181,4 +181,28 @@ def _store_qsa_rows_kernel(
+ 
+ 
++@triton.jit
++def _q4_pool8(x, pos, req, qsl, logical, slots, y, first, compact, n, sx, sp, sd):
++    # The first 32 groups use the original ring-aware path.
++    dst = (tl.program_id(0) + 4) * 8 + tl.arange(0, 8)
++    phase = tl.load(logical).to(tl.int32) & 3
++    end = dst * 4 + (3 - phase)
++    src = tl.minimum(end, n - 1)
++    slot = tl.where(end < n, tl.load(slots + src), -1)
++    tl.store(compact + dst, slot)
++    valid = (slot >= 0) & (tl.load(req + src) == 0) & (src < tl.load(qsl + 1))
++    valid = valid & (src >= tl.load(qsl)) & (tl.load(logical + src) >= 3)
++    d = tl.arange(0, 128)
++    acc = tl.zeros((8, 128), tl.float32)
++    for j in tl.static_range(4):
++        row = src - 3 + j
++        value = tl.load(x + row[:, None] * sx + d[None, :]).to(tl.float32)
++        acc += value
++    tl.store(y + dst[:, None] * 128 + d[None, :], tl.where(valid[:, None], acc / 4, 0.0))
++    axis = tl.arange(0, 4)
++    xyz = tl.load(pos + (src[:, None] - 3) * sp + tl.minimum(axis, 2)[None, :] * sd)
++    tl.store(first + dst[:, None] * 3 + tl.minimum(axis, 2)[None, :],
++             tl.where(valid[:, None], xyz, 0), mask=(axis[None, :] < 3) & (dst[:, None] < 2048))
++
++
+ @triton.jit
+ def _compress_qsa_groups_kernel(
+@@ -428,6 +452,7 @@ def pack_qsa_group_indices_npu(
+             and block_indices.stride(1) == out.stride(1) == 1):
+         n = block_indices.shape[0]
+-        _q4_pack8[(triton.cdiv(n, 8),)](block_indices, query_positions, sequence_lengths, token_to_req,
+-                                       out, n, block_indices.stride(0), out.stride(0), num_warps=1)
++        m = 16 if os.getenv("Q4_PACK16") == "1" else 8
++        _q4_pack8[(triton.cdiv(n, m),)](block_indices, query_positions, sequence_lengths, token_to_req,
++                                       out, n, block_indices.stride(0), out.stride(0), M=m, num_warps=1)
+         return out
+     _pack_qsa_group_indices_kernel[(block_indices.shape[0],)](
+@@ -636,5 +661,11 @@ def qsa_compress_groups_with_ratio(
+     # Reuse the pooling path's fixed 4-warp launch for the fused row program;
+     # this change does not introduce or claim a new hardware-tuned setting.
+-    _compress_qsa_groups_kernel[(out_rows,)](
++    pool8 = (
++        compact_slots is not None and rows in (8191, 8192) and load_rope_positions
++        and raw_keys.dtype == torch.bfloat16 and raw_keys.shape[-1] == 128 and raw_keys.stride(2) == 1
++        and os.getenv("Q4_POOL8") == "1"
++    )
++    prefix = 32 if pool8 else out_rows
++    _compress_qsa_groups_kernel[(prefix,)](
+         raw_keys,
+         raw_positions,
+@@ -692,4 +723,10 @@ def qsa_compress_groups_with_ratio(
+         num_warps=4,
+     )
++    if pool8:
++        _q4_pool8[(252,)](
++            raw_keys, raw_positions, token_to_req, query_start_loc, logical_positions,
++            compressed_slots, pooled, first_positions, compact_slots, rows, raw_keys.stride(0),
++            raw_positions.stride(0), raw_positions.stride(2), num_warps=1,
++        )
+     return None if fuse_norm_store else (pooled, first_positions)
+ 
