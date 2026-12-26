@@ -9,6 +9,7 @@
   - **C4 (W4A4C4 · MXFP4) 专题**：https://karryking3.github.io/Qwen_Extreme_Performance/c4.html
   - **C8 (W4A8C8 · MXFP8) 专题**：https://karryking3.github.io/Qwen_Extreme_Performance/c8.html
 - **3 分钟归档指南**：[CONTRIBUTING.md](./CONTRIBUTING.md)
+- **多智能体编排 Skill**：[`skills/clowder-pm/SKILL.md`](./skills/clowder-pm/SKILL.md)（配合 [Clowder 猫咖](https://github.com/zts212653/clowder-ai) 使用）
 
 ---
 
@@ -34,6 +35,7 @@ Qwen_Extreme_Performance/
 │   ├── qwen4-35b-a3b_c4_ascend950dt_128k-purep/
 │   └── qwen4-35b-a3b_c8_ascend950dt_128k-purep/
 ├── scripts/                    # 脱敏后的 1P1D 启动、Coordinator 与 ais_bench 评测脚本
+├── skills/                     # 团队多智能体编排 Skills（含 clowder-pm）
 ├── tools/
 │   ├── build_catalog.py        # 校验所有 manifest.json 并生成 catalog.json
 │   └── sanitize_check.py       # GitHub Public 脱敏与大文件红线扫描
@@ -56,3 +58,15 @@ Qwen_Extreme_Performance/
 4. **提交 PR**：按 PR 模板勾选验收与脱敏红线，CI 通过合入 `main` 后，GitHub Pages 门户会自动展示你的 Case、算子技法与避坑记录。
 
 详细规范请见 [CONTRIBUTING.md](./CONTRIBUTING.md)。
+
+---
+
+## 🛠️ 配套工具链与多智能体生态（RedRSI + Clowder）
+
+| 组件 | 链接 | 说明 |
+|---|---|---|
+| **Clowder（猫咖）** | https://github.com/zts212653/clowder-ai | 多智能体协作与专家编排平台 |
+| **PM 编排 Skill (`clowder-pm`)** | [`skills/clowder-pm/SKILL.md`](./skills/clowder-pm/SKILL.md) | 极限性能优化战役的 PM 调度、门禁与台账规范 |
+| **RedRSI** | `待补充公开仓库链接` | 1P1D / RSI 极限性能推理服务框架 |
+| **vllm-ascend** | https://github.com/vllm-project/vllm-ascend | Ascend 推理引擎后端 |
+| **ops-transformer** | https://gitcode.com/Erkong/ops-transformer_9934 | Ascend 融合算子库 |
