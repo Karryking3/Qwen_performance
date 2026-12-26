@@ -11,7 +11,7 @@
 ## 配套工具链生态
 
 - **Clowder（猫咖）多智能体编排平台**：https://github.com/zts212653/clowder-ai
-- **RedRSI 推理服务框架**：`TODO: 待补充公开仓库链接`
+- **RedRSI-Serve 推理服务框架**：https://github.com/redai-studio/RedRSI-Serve
 - **vllm-ascend（上游/开发仓）**：https://github.com/vllm-project/vllm-ascend
 - **ops-transformer（Ascend 算子仓）**：https://gitcode.com/Erkong/ops-transformer_9934
 

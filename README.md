@@ -67,6 +67,6 @@ Qwen_Extreme_Performance/
 |---|---|---|
 | **Clowder（猫咖）** | https://github.com/zts212653/clowder-ai | 多智能体协作与专家编排平台 |
 | **PM 编排 Skill (`clowder-pm`)** | [`skills/clowder-pm/SKILL.md`](./skills/clowder-pm/SKILL.md) | 极限性能优化战役的 PM 调度、门禁与台账规范 |
-| **RedRSI** | `待补充公开仓库链接` | 1P1D / RSI 极限性能推理服务框架 |
+| **RedRSI-Serve** | https://github.com/redai-studio/RedRSI-Serve | 1P1D / RSI 极限性能推理服务框架 |
 | **vllm-ascend** | https://github.com/vllm-project/vllm-ascend | Ascend 推理引擎后端 |
 | **ops-transformer** | https://gitcode.com/Erkong/ops-transformer_9934 | Ascend 融合算子库 |
