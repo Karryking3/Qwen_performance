@@ -46,8 +46,8 @@
     <nav class="top-nav">
       <a href="./c4.html"><strong>C4 (MXFP4) 专题 →</strong></a>
       <a href="./c8.html"><strong>C8 (MXFP8) 专题 →</strong></a>
-      <a href="https://github.com/Karryking3/Qwen_performance" target="_blank" rel="noopener">GitHub 仓库 ↗</a>
-      <a href="https://github.com/Karryking3/Qwen_performance/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">3 分钟归档指南 ↗</a>
+      <a href="https://github.com/Karryking3/Qwen_Extreme_Performance" target="_blank" rel="noopener">GitHub 仓库 ↗</a>
+      <a href="https://github.com/Karryking3/Qwen_Extreme_Performance/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">3 分钟归档指南 ↗</a>
       <a href="./catalog.json">catalog.json</a>
     </nav>
   </header>
@@ -98,7 +98,7 @@
 <footer>
   <div class="foot-inner">
     <span>Qwen Extreme Performance Archive · Data-driven by <code>catalog.json</code></span>
-    <span><a href="https://github.com/Karryking3/Qwen_performance/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">提交新 Case 归档 →</a></span>
+    <span><a href="https://github.com/Karryking3/Qwen_Extreme_Performance/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">提交新 Case 归档 →</a></span>
   </div>
 </footer>
 
@@ -130,7 +130,7 @@
     }
     els.cases.innerHTML = list.map((c, idx) => {
       const m = c.metrics || {};
-      const repoUrl = `https://github.com/Karryking3/Qwen_performance/tree/main/${c.repo_path}`;
+      const repoUrl = `https://github.com/Karryking3/Qwen_Extreme_Performance/tree/main/${c.repo_path}`;
       const reportLink = c.report_page
         ? `<a href="${esc(c.report_page)}"><strong>打开专题报告 →</strong></a>`
         : `<a href="${esc(repoUrl)}" target="_blank" rel="noopener"><strong>查看归档目录 ↗</strong></a>`;
@@ -168,7 +168,7 @@
       return;
     }
     els.techniques.innerHTML = list.map(t => {
-      const ghUrl = `https://github.com/Karryking3/Qwen_performance/tree/main/${t.path}`;
+      const ghUrl = `https://github.com/Karryking3/Qwen_Extreme_Performance/tree/main/${t.path}`;
       return `
         <article class="card">
           <div class="item-meta">

@@ -19,7 +19,7 @@
     <nav class="top-nav">
       <a href="./index.html">← 团队总览门户</a>
       <a href="./c8.html">C8 (MXFP8) 报告站</a>
-      <a href="https://github.com/Karryking3/Qwen_performance/tree/main/optimizations/qwen4-35b-a3b_c4_ascend950dt_128k-purep" target="_blank" rel="noopener">C4 归档目录 ↗</a>
+      <a href="https://github.com/Karryking3/Qwen_Extreme_Performance/tree/main/optimizations/qwen4-35b-a3b_c4_ascend950dt_128k-purep" target="_blank" rel="noopener">C4 归档目录 ↗</a>
       <a href="./pages/c4-overview.html">C4 端到端总览 →</a>
       <a href="./catalog.json">JSON</a>
     </nav>
@@ -157,10 +157,10 @@
         <span class="category-label">Direct-ELF C4 · 01-gbsa-mxfp4-direct-elf</span>
         <div class="tags"><span>Union GBSA</span><span>MXFP4 C4</span><span>KKVV-NZ-FP4</span><span>192B 对齐</span></div>
       </div>
-      <h3><a href="https://github.com/Karryking3/Qwen_performance/tree/main/optimizations/qwen4-35b-a3b_c4_ascend950dt_128k-purep/01-gbsa-mxfp4-direct-elf" target="_blank" rel="noopener">Union GBSA MXFP4 Direct-ELF（v11c + 12B 描述符合并 + 29B 192B 对齐）↗</a></h3>
+      <h3><a href="https://github.com/Karryking3/Qwen_Extreme_Performance/tree/main/optimizations/qwen4-35b-a3b_c4_ascend950dt_128k-purep/01-gbsa-mxfp4-direct-elf" target="_blank" rel="noopener">Union GBSA MXFP4 Direct-ELF（v11c + 12B 描述符合并 + 29B 192B 对齐）↗</a></h3>
       <p>替代原厂无 Union（<code>blockShapeX=1, 2,157 ms</code>）的 MXFP4 GBSA：<code>64 KB/page</code> <code>KKVV-NZ-FP4</code>、纯向量 <code>vintlv</code> <code>V→V^T</code>、<code>v11b</code> 砍 <code>16/19 mem_bar</code>（<code>-200.5 ms</code>）、<code>12B</code> 描述符合并（<code>-172.9 ms</code>）、<code>29B</code> 步长对齐（<code>-8.5 ms</code>）。</p>
       <div class="card-actions">
-        <a href="https://github.com/Karryking3/Qwen_performance/tree/main/optimizations/qwen4-35b-a3b_c4_ascend950dt_128k-purep/01-gbsa-mxfp4-direct-elf" target="_blank" rel="noopener">查看源码与补丁 ↗</a>
+        <a href="https://github.com/Karryking3/Qwen_Extreme_Performance/tree/main/optimizations/qwen4-35b-a3b_c4_ascend950dt_128k-purep/01-gbsa-mxfp4-direct-elf" target="_blank" rel="noopener">查看源码与补丁 ↗</a>
         <span class="gain-badge">累计 ≈ -1,000+ ms/req</span>
       </div>
     </article>
@@ -170,10 +170,10 @@
         <span class="category-label">ops-transformer · 02-ops-transformer-tgr-qliv2</span>
         <div class="tags"><span>TGR r=256</span><span>TGR 2-wave</span><span>QLIV2 s1=32</span><span>高通用性</span></div>
       </div>
-      <h3><a href="https://github.com/Karryking3/Qwen_performance/tree/main/optimizations/qwen4-35b-a3b_c4_ascend950dt_128k-purep/02-ops-transformer-tgr-qliv2" target="_blank" rel="noopener">TGR (r=256 + P2-S3 + 2-wave) 与 QLIV2 (s1BaseSize=32) ↗</a></h3>
+      <h3><a href="https://github.com/Karryking3/Qwen_Extreme_Performance/tree/main/optimizations/qwen4-35b-a3b_c4_ascend950dt_128k-purep/02-ops-transformer-tgr-qliv2" target="_blank" rel="noopener">TGR (r=256 + P2-S3 + 2-wave) 与 QLIV2 (s1BaseSize=32) ↗</a></h3>
       <p>三项不改 KV 布局的高通用 CANN 算子改造：TGR <code>r=256</code> 修复 + <code>V0</code> 融合 HC Combine（<code>-990.7 ms</code>）、<code>mTask=160</code> 2 波次负载均衡（<code>-195.2 ms</code>）、<code>QuantLightningIndexerV2</code> <code>s1=32</code>（<code>587.9→223.4 ms</code>，<code>-327.7 ms</code>）。</p>
       <div class="card-actions">
-        <a href="https://github.com/Karryking3/Qwen_performance/tree/main/optimizations/qwen4-35b-a3b_c4_ascend950dt_128k-purep/02-ops-transformer-tgr-qliv2" target="_blank" rel="noopener">查看 3 份 Patch ↗</a>
+        <a href="https://github.com/Karryking3/Qwen_Extreme_Performance/tree/main/optimizations/qwen4-35b-a3b_c4_ascend950dt_128k-purep/02-ops-transformer-tgr-qliv2" target="_blank" rel="noopener">查看 3 份 Patch ↗</a>
         <span class="gain-badge">合计 ≈ -1,513 ms/req</span>
       </div>
     </article>
@@ -183,10 +183,10 @@
         <span class="category-label">AscendC 算子群 · 03-ascendc-gdn-moe-kernels</span>
         <div class="tags"><span>fast17 23F</span><span>Conv1d 12A/20B</span><span>MoE 17C</span><span>FA3 11H</span></div>
       </div>
-      <h3><a href="https://github.com/Karryking3/Qwen_performance/tree/main/optimizations/qwen4-35b-a3b_c4_ascend950dt_128k-purep/03-ascendc-gdn-moe-kernels" target="_blank" rel="noopener">AscendC 独立算子群（GDN fast17 / 卷积 / MoE 路由量化 / Q-KV 打包）↗</a></h3>
+      <h3><a href="https://github.com/Karryking3/Qwen_Extreme_Performance/tree/main/optimizations/qwen4-35b-a3b_c4_ascend950dt_128k-purep/03-ascendc-gdn-moe-kernels" target="_blank" rel="noopener">AscendC 独立算子群（GDN fast17 / 卷积 / MoE 路由量化 / Q-KV 打包）↗</a></h3>
       <p>覆盖 <code>11H</code> Q/HND 打包（<code>-131.8 ms</code>）、<code>12A</code> AscendC 卷积（<code>-44.5%</code>）、<code>17C</code> MoE 路由量化融合（<code>-74.3 ms</code>）、<code>20B</code> 跨步直读（<code>-56.6 ms</code>）、<code>21V/22Q</code> 门控融合、<code>23F</code> <code>fast17</code> 28 核 8 阶段均衡分段（<code>-91.0 ms</code>）。</p>
       <div class="card-actions">
-        <a href="https://github.com/Karryking3/Qwen_performance/tree/main/optimizations/qwen4-35b-a3b_c4_ascend950dt_128k-purep/03-ascendc-gdn-moe-kernels" target="_blank" rel="noopener">查看 AscendC 源码 ↗</a>
+        <a href="https://github.com/Karryking3/Qwen_Extreme_Performance/tree/main/optimizations/qwen4-35b-a3b_c4_ascend950dt_128k-purep/03-ascendc-gdn-moe-kernels" target="_blank" rel="noopener">查看 AscendC 源码 ↗</a>
         <span class="gain-badge">合计 ≈ -380+ ms/req</span>
       </div>
     </article>
@@ -196,10 +196,10 @@
         <span class="category-label">框架与发布 · 04-wave31-release</span>
         <div class="tags"><span>FRACTAL_NZ</span><span>Wave 31 固化</span><span>冷启动</span></div>
       </div>
-      <h3><a href="https://github.com/Karryking3/Qwen_performance/tree/main/optimizations/qwen4-35b-a3b_c4_ascend950dt_128k-purep/04-wave31-release" target="_blank" rel="noopener">Wave 31 固化发布与 82 个 FP4 权重加载期 FRACTAL_NZ 预转 ↗</a></h3>
+      <h3><a href="https://github.com/Karryking3/Qwen_Extreme_Performance/tree/main/optimizations/qwen4-35b-a3b_c4_ascend950dt_128k-purep/04-wave31-release" target="_blank" rel="noopener">Wave 31 固化发布与 82 个 FP4 权重加载期 FRACTAL_NZ 预转 ↗</a></h3>
       <p>启动期对 82 个 FP4 GMM 权重自动执行 <code>torch_npu.npu_format_cast(..., 29)</code>（<code>29A</code>，设备事件 <code>-11.11 ms/req</code>），并固化全套 OPP/ELF/脚本实现零手工 hot-swap 冷启动终验。</p>
       <div class="card-actions">
-        <a href="https://github.com/Karryking3/Qwen_performance/tree/main/optimizations/qwen4-35b-a3b_c4_ascend950dt_128k-purep/04-wave31-release" target="_blank" rel="noopener">查看发布脚本与文档 ↗</a>
+        <a href="https://github.com/Karryking3/Qwen_Extreme_Performance/tree/main/optimizations/qwen4-35b-a3b_c4_ascend950dt_128k-purep/04-wave31-release" target="_blank" rel="noopener">查看发布脚本与文档 ↗</a>
         <span class="gain-badge">-11.11 ms/req · 终验达标</span>
       </div>
     </article>
@@ -214,7 +214,7 @@
 <footer>
   <div class="foot-inner">
     <span>Qwen4-35B-A3B · W4A4C4 (MXFP4) · 128K Pure-P Performance · Ascend950DT</span>
-    <span><a href="./index.html">团队总览门户</a> · <a href="./c8.html">C8 (MXFP8) 报告站</a> · 归档仓：Karryking3/Qwen_performance</span>
+    <span><a href="./index.html">团队总览门户</a> · <a href="./c8.html">C8 (MXFP8) 报告站</a> · 归档仓：Karryking3/Qwen_Extreme_Performance</span>
   </div>
 </footer>
 <script>

@@ -1,13 +1,13 @@
 # Qwen Extreme Performance Archive
 
-[![Archive Validation & Public Safety Gate](https://github.com/Karryking3/Qwen_performance/actions/workflows/validate.yml/badge.svg)](https://github.com/Karryking3/Qwen_performance/actions/workflows/validate.yml)
-[![GitHub Pages](https://img.shields.io/badge/Portal-GitHub%20Pages-167567)](https://karryking3.github.io/Qwen_performance/)
+[![Archive Validation & Public Safety Gate](https://github.com/Karryking3/Qwen_Extreme_Performance/actions/workflows/validate.yml/badge.svg)](https://github.com/Karryking3/Qwen_Extreme_Performance/actions/workflows/validate.yml)
+[![GitHub Pages](https://img.shields.io/badge/Portal-GitHub%20Pages-167567)](https://karryking3.github.io/Qwen_Extreme_Performance/)
 
 团队级 **Qwen 系列大模型推理极限性能实践、实测数据、算子优化武器库与淘汰实验避坑记录** 的公开归档仓库。
 
-- **团队总览门户（GitHub Pages）**：https://karryking3.github.io/Qwen_performance/
-  - **C4 (W4A4C4 · MXFP4) 专题**：https://karryking3.github.io/Qwen_performance/c4.html
-  - **C8 (W4A8C8 · MXFP8) 专题**：https://karryking3.github.io/Qwen_performance/c8.html
+- **团队总览门户（GitHub Pages）**：https://karryking3.github.io/Qwen_Extreme_Performance/
+  - **C4 (W4A4C4 · MXFP4) 专题**：https://karryking3.github.io/Qwen_Extreme_Performance/c4.html
+  - **C8 (W4A8C8 · MXFP8) 专题**：https://karryking3.github.io/Qwen_Extreme_Performance/c8.html
 - **3 分钟归档指南**：[CONTRIBUTING.md](./CONTRIBUTING.md)
 
 ---
@@ -16,15 +16,15 @@
 
 | 归档目录（`modelname_kvtype_devicetype_casename`） | 硬件 / 量化 | 基线 RAW | 终版实测 RAW | 加速比 | SLO 时延 | 精度与缓存隔离 | 专题报告 |
 |---|---|---:|---:|---:|---|---|---|
-| [`qwen4-35b-a3b_c4_ascend950dt_128k-purep`](./optimizations/qwen4-35b-a3b_c4_ascend950dt_128k-purep/) | Ascend950DT · `W4A4C4 (MXFP4)` | `H0_C4`: `17,273.57` | **`31,100.05 tok/s`**<br>(Wave 30B `31,153.79`) | **`1.8004×`** | `rr=0.10/0.20/0.23`:<br>`5.21 / 7.23 / 8.24 s` | GSM8K 5/5 逐字节一致 · 128K NIAH 5/5 · Cache `0/0` | [C4 专题](https://karryking3.github.io/Qwen_performance/c4.html) |
-| [`qwen4-35b-a3b_c8_ascend950dt_128k-purep`](./optimizations/qwen4-35b-a3b_c8_ascend950dt_128k-purep/) | Ascend950DT · `W4A8C8 (MXFP8)` | `H0`: `16,451.72`<br>`B8`: `24,060.31` | **`29,645.38 tok/s`** | **`1.8020× H0`**<br>(`+23.21% vs B8`) | `rr=0.20`: `10.28 s` | GSM8K 5/5 · 128K NIAH 5/5 · Cache `0/0` | [C8 专题](https://karryking3.github.io/Qwen_performance/c8.html) |
+| [`qwen4-35b-a3b_c4_ascend950dt_128k-purep`](./optimizations/qwen4-35b-a3b_c4_ascend950dt_128k-purep/) | Ascend950DT · `W4A4C4 (MXFP4)` | `H0_C4`: `17,273.57` | **`31,100.05 tok/s`**<br>(Wave 30B `31,153.79`) | **`1.8004×`** | `rr=0.10/0.20/0.23`:<br>`5.21 / 7.23 / 8.24 s` | GSM8K 5/5 逐字节一致 · 128K NIAH 5/5 · Cache `0/0` | [C4 专题](https://karryking3.github.io/Qwen_Extreme_Performance/c4.html) |
+| [`qwen4-35b-a3b_c8_ascend950dt_128k-purep`](./optimizations/qwen4-35b-a3b_c8_ascend950dt_128k-purep/) | Ascend950DT · `W4A8C8 (MXFP8)` | `H0`: `16,451.72`<br>`B8`: `24,060.31` | **`29,645.38 tok/s`** | **`1.8020× H0`**<br>(`+23.21% vs B8`) | `rr=0.20`: `10.28 s` | GSM8K 5/5 · 128K NIAH 5/5 · Cache `0/0` | [C8 专题](https://karryking3.github.io/Qwen_Extreme_Performance/c8.html) |
 
 ---
 
 ## 📁 仓库结构
 
 ```text
-Qwen_performance/
+Qwen_Extreme_Performance/
 ├── index.html                  # 团队总览门户（由 catalog.json 动态驱动：排行榜 / 算子武器库 / 避坑录）
 ├── c4.html / c8.html / pages/  # 深度专题报告页
 ├── catalog.json                # 自动汇总的全局索引（由 tools/build_catalog.py 生成，勿手改）

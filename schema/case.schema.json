@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://karryking3.github.io/Qwen_performance/schema/case.schema.json",
+  "$id": "https://karryking3.github.io/Qwen_Extreme_Performance/schema/case.schema.json",
   "title": "Qwen Performance Case Manifest",
   "description": "团队极限性能归档 Case 的标准元数据契约（每个 optimizations/<model>_<kvtype>_<device>_<casename>/ 目录下必须包含一个 manifest.json）。",
   "type": "object",

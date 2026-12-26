@@ -206,7 +206,7 @@ def build_catalog() -> tuple[dict, list[str]]:
     catalog = {
         "version": 3,
         "project": "Qwen Extreme Performance Archive",
-        "archive_repo": "https://github.com/Karryking3/Qwen_performance",
+        "archive_repo": "https://github.com/Karryking3/Qwen_Extreme_Performance",
         "stats": {
             "total_cases": len(cases_list),
             "verified_cases": sum(1 for c in cases_list if c["status"] == "verified"),

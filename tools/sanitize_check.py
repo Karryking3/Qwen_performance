@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Public-repo sanitization & hygiene gate for Qwen_performance.
+"""Public-repo sanitization & hygiene gate for Qwen_Extreme_Performance.
 
 Checks tracked/working files for:
   1. Unsanitized private IPv4 addresses (10.x.x.x, 172.16-31.x.x, 192.168.x.x)
