@@ -1,0 +1,66 @@
+--- ../v11c_49bce708/build/full16_mxfp4_c4_p28_mt44.cpp	2026-12-23 17:45:55.061972920 +0000
++++ wave12/stage.cpp	2026-12-23 22:00:51.481972920 +0000
+@@ -26,7 +26,7 @@
+ 
+ __aicore__ inline void tl_load_tile_nz_fp4(__ubuf__ void* kb_base, int64_t kb_off, __gm__ void* kv_base,
+                                            __ubuf__ void* meta_base, __ubuf__ void* cnt_base,
+-                                           int32_t tile, int32_t hk_byte_off) {
++                                           int32_t tile, int32_t hk_byte_off, __ubuf__ uint8_t* scales, __gm__ uint8_t* scgm) {
+   __ubuf__ int32_t* cnt = (__ubuf__ int32_t*)cnt_base;
+   __ubuf__ int64_t* meta = (__ubuf__ int64_t*)meta_base;
+   int32_t npc = cnt[tile];
+@@ -37,6 +37,10 @@
+     int32_t dst_off = (int32_t)((dsc >> 32) & 0xffff);
+     int32_t nblk = (int32_t)((dsc >> 48) & 0xff) + 1;
+     tl_gm2ub_nz_fp4(kb_base, kb_off + dst_off, kv_base, src_off, nblk);
++    uint32_t off = (uint32_t)src_off;
++    uint32_t scaleOff = ((off >> 15) << 10) + ((off >> 2) & 992u);
++    asc_copy_gm2ub_align(scales + (dst_off >> 7)*32, scgm + scaleOff, 1U, (uint32_t)(nblk * 32), 0, 0, 0,
++                         static_cast<asc_load_l2_cache_mode>(0), 0ULL, 0U);
+   }
+ }
+ 
+@@ -602,8 +606,8 @@
+         for (int32_t k = 0; k < 4; ++k) {
+           if (k < ntiles_1) {
+             tl_kb_free_wait(k);
+-            tl_load_tile_nz_fp4((&(buf_dyn_shmem[0])), (k * 16384), (&(KV[0])), (&(((__ubuf__ int64_t*)buf_dyn_shmem)[23296])), (&(((__ubuf__ int32_t*)buf_dyn_shmem)[50816])), k, ((((int32_t)block_idx) & 1) * 32768));
+-            tl_load_kscale_from_pieces((&(((__ubuf__ uint16_t*)buf_dyn_shmem)[99200])), k, (&(K_SCALE_CACHE[0])), (&(((__ubuf__ int64_t*)buf_dyn_shmem)[23296])), (&(((__ubuf__ int32_t*)buf_dyn_shmem)[50816])), k, (((int32_t)block_idx) & 1), 2);
++            tl_load_tile_nz_fp4((&(buf_dyn_shmem[0])), (k * 16384), (&(KV[0])), (&(((__ubuf__ int64_t*)buf_dyn_shmem)[23296])), (&(((__ubuf__ int32_t*)buf_dyn_shmem)[50816])), k, ((((int32_t)block_idx) & 1) * 32768), (__ubuf__ uint8_t*)buf_dyn_shmem+198400+512*(k), (__gm__ uint8_t*)K_SCALE_CACHE);
++
+             tl_kb_loaded_set(k);
+           }
+         }
+@@ -623,8 +627,8 @@
+             tl_kv_arrive(k_1);
+             if ((k_1 + 4) < ntiles_1) {
+               tl_kb_free_wait(k_1);
+-              tl_load_tile_nz_fp4((&(buf_dyn_shmem[0])), (k_1 * 16384), (&(KV[0])), (&(((__ubuf__ int64_t*)buf_dyn_shmem)[23296])), (&(((__ubuf__ int32_t*)buf_dyn_shmem)[50816])), (k_1 + 4), ((((int32_t)block_idx) & 1) * 32768));
+-              tl_load_kscale_from_pieces((&(((__ubuf__ uint16_t*)buf_dyn_shmem)[99200])), k_1, (&(K_SCALE_CACHE[0])), (&(((__ubuf__ int64_t*)buf_dyn_shmem)[23296])), (&(((__ubuf__ int32_t*)buf_dyn_shmem)[50816])), (k_1 + 4), (((int32_t)block_idx) & 1), 2);
++              tl_load_tile_nz_fp4((&(buf_dyn_shmem[0])), (k_1 * 16384), (&(KV[0])), (&(((__ubuf__ int64_t*)buf_dyn_shmem)[23296])), (&(((__ubuf__ int32_t*)buf_dyn_shmem)[50816])), (k_1 + 4), ((((int32_t)block_idx) & 1) * 32768), (__ubuf__ uint8_t*)buf_dyn_shmem+198400+512*(k_1), (__gm__ uint8_t*)K_SCALE_CACHE);
++
+               tl_kb_loaded_set(k_1);
+             }
+           }
+@@ -665,8 +669,8 @@
+             }
+             if (6 < ntiles_1) {
+               tl_kb_free_wait(2);
+-              tl_load_tile_nz_fp4((&(buf_dyn_shmem[0])), 32768, (&(KV[0])), (&(((__ubuf__ int64_t*)buf_dyn_shmem)[23296])), (&(((__ubuf__ int32_t*)buf_dyn_shmem)[50816])), 6, ((((int32_t)block_idx) & 1) * 32768));
+-              tl_load_kscale_from_pieces((&(((__ubuf__ uint16_t*)buf_dyn_shmem)[99200])), 2, (&(K_SCALE_CACHE[0])), (&(((__ubuf__ int64_t*)buf_dyn_shmem)[23296])), (&(((__ubuf__ int32_t*)buf_dyn_shmem)[50816])), 6, (((int32_t)block_idx) & 1), 2);
++              tl_load_tile_nz_fp4((&(buf_dyn_shmem[0])), 32768, (&(KV[0])), (&(((__ubuf__ int64_t*)buf_dyn_shmem)[23296])), (&(((__ubuf__ int32_t*)buf_dyn_shmem)[50816])), 6, ((((int32_t)block_idx) & 1) * 32768), (__ubuf__ uint8_t*)buf_dyn_shmem+198400+512*(2), (__gm__ uint8_t*)K_SCALE_CACHE);
++
+               tl_kb_loaded_set(2);
+             }
+           } else {
+@@ -681,8 +685,8 @@
+               tl_kb_free_set(((ti_1 + 3) & 3));
+               if ((ti_1 + 6) < ntiles_1) {
+                 tl_kb_free_wait(((ti_1 + 2) & 3));
+-                tl_load_tile_nz_fp4((&(buf_dyn_shmem[0])), (((((int64_t)ti_1) + (int64_t)2) & (int64_t)3) * (int64_t)16384), (&(KV[0])), (&(((__ubuf__ int64_t*)buf_dyn_shmem)[23296])), (&(((__ubuf__ int32_t*)buf_dyn_shmem)[50816])), (ti_1 + 6), ((((int32_t)block_idx) & 1) * 32768));
+-                tl_load_kscale_from_pieces((&(((__ubuf__ uint16_t*)buf_dyn_shmem)[99200])), ((ti_1 + 2) & 3), (&(K_SCALE_CACHE[0])), (&(((__ubuf__ int64_t*)buf_dyn_shmem)[23296])), (&(((__ubuf__ int32_t*)buf_dyn_shmem)[50816])), (ti_1 + 6), (((int32_t)block_idx) & 1), 2);
++                tl_load_tile_nz_fp4((&(buf_dyn_shmem[0])), (((((int64_t)ti_1) + (int64_t)2) & (int64_t)3) * (int64_t)16384), (&(KV[0])), (&(((__ubuf__ int64_t*)buf_dyn_shmem)[23296])), (&(((__ubuf__ int32_t*)buf_dyn_shmem)[50816])), (ti_1 + 6), ((((int32_t)block_idx) & 1) * 32768), (__ubuf__ uint8_t*)buf_dyn_shmem+198400+512*(((ti_1 + 2) & 3)), (__gm__ uint8_t*)K_SCALE_CACHE);
++
+                 tl_kb_loaded_set(((ti_1 + 2) & 3));
+               }
+               tl_ub2l1_kv_half_fp4(((__cbuf__ uint8_t*)buf_dyn_l1 + 98304), ((((ti_1 + 3) % 6) * 16384) + (sid * 8192)), (&(buf_dyn_shmem[153600])), (((ti_1 + 1) & 1) * 8192), 1, 256, 256);

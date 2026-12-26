@@ -1,0 +1,161 @@
+diff -ruN a/quant_lightning_indexer_v2/op_host/quant_lightning_indexer_v2_tiling.cpp b/quant_lightning_indexer_v2/op_host/quant_lightning_indexer_v2_tiling.cpp
+--- a/quant_lightning_indexer_v2/op_host/quant_lightning_indexer_v2_tiling.cpp	2026-12-23 19:29:06
++++ b/quant_lightning_indexer_v2/op_host/quant_lightning_indexer_v2_tiling.cpp	2026-12-23 19:29:06
+@@ -2141,15 +2141,20 @@
+     // 主流程需Workspace大小
+     if (ascendcPlatform.GetCurNpuArch() == NpuArch::DAV_3510 || ascendcPlatform.GetCurNpuArch() == NpuArch::DAV_9201 ||
+         ascendcPlatform.GetCurNpuArch() == NpuArch::DAV_9202) {
+-        constexpr uint32_t S1_BASE_SIZE1 = 4;
++        uint32_t s1BaseArch35 = 4u;
++        const bool isMxQuant = (tilingInfo->opParamInfo.quantMode != nullptr) &&
++                               (*tilingInfo->opParamInfo.quantMode == QUANT_MODE_MXFP8 ||
++                                *tilingInfo->opParamInfo.quantMode == QUANT_MODE_MXFP4);
++        if (ascendcPlatform.GetCurNpuArch() == NpuArch::DAV_3510 && isMxQuant && tilingInfo->sparseCount <= 6144 &&
++            tilingInfo->gSize > 0 && tilingInfo->gSize <= 8) {
++            s1BaseArch35 = 32u;
++        }
+         constexpr uint32_t S2_BASE_SIZE1 = 128;
+-        workspaceSize += S1_BASE_SIZE1 * ((tilingInfo->s2Size + S2_BASE_SIZE1 - 1) / S2_BASE_SIZE1) * S2_BASE_SIZE1 *
++        workspaceSize += static_cast<uint64_t>(s1BaseArch35) * ((tilingInfo->s2Size + S2_BASE_SIZE1 - 1) / S2_BASE_SIZE1) * S2_BASE_SIZE1 *
+                          sizeof(uint16_t) * aicNum;
+-        // 临时存储Decode中间结果大小: 2(头/尾)*8(s1Base)*2(idx/value)*2048(K)*sizeof(int32)*24=6M
+         workspaceSize +=
+-            V1_DECODE_DATA_NUM * S1_BASE_SIZE * V1_RES_ELEM_TYPE * TOPK_MAX_SIZE1 * V1_RES_ELEM_SIZE * aicNum;
+-        // 临时存储Decode中间参数信息大小: 2(头/尾)*8(s1Base)*16(paramNum)*sizeof(int64_t)*24=48k
+-        workspaceSize += V1_DECODE_DATA_NUM * S1_BASE_SIZE * V1_DECODE_PARAM_NUM * V1_DECODE_PARAM_ELEM_SIZE * aicNum;
++            V1_DECODE_DATA_NUM * static_cast<uint64_t>(s1BaseArch35) * V1_RES_ELEM_TYPE * TOPK_MAX_SIZE1 * V1_RES_ELEM_SIZE * aicNum;
++        workspaceSize += V1_DECODE_DATA_NUM * static_cast<uint64_t>(s1BaseArch35) * V1_DECODE_PARAM_NUM * V1_DECODE_PARAM_ELEM_SIZE * aicNum;
+     } else if (fastTemplate) {
+         // 一个 Mix group 含一个 AIC 和两个 AIV。Score ring 和两个 AIV 的 TopK 状态
+         // 在整个 group 生命周期内常驻，Weight 放在其后，不能相互复用
+diff -ruN a/quant_lightning_indexer_v2/op_kernel/arch35/quant_lightning_indexer_v2_kernel_arch35.h b/quant_lightning_indexer_v2/op_kernel/arch35/quant_lightning_indexer_v2_kernel_arch35.h
+--- a/quant_lightning_indexer_v2/op_kernel/arch35/quant_lightning_indexer_v2_kernel_arch35.h	2026-12-23 19:29:06
++++ b/quant_lightning_indexer_v2/op_kernel/arch35/quant_lightning_indexer_v2_kernel_arch35.h	2026-12-23 19:29:06
+@@ -220,7 +220,15 @@
+         qliV2KernelConstInfo.s1BaseSize = S1_BASE_SIZE_SMALL;
+         qliV2KernelConstInfo.mBaseSizeMax = M_BASE_SIZE_SMALL;
+     } else {
+-        qliV2KernelConstInfo.s1BaseSize = S1_BASE_SIZE;
++        uint32_t dynS1 = S1_BASE_SIZE;
++#if CVRATIO > 1
++        if constexpr (IS_MX) {
++            if (qliV2KernelConstInfo.gSize > 0 && qliV2KernelConstInfo.gSize <= 8) {
++                dynS1 = 32u;
++            }
++        }
++#endif
++        qliV2KernelConstInfo.s1BaseSize = dynS1;
+         qliV2KernelConstInfo.mBaseSizeMax = M_BASE_SIZE;
+     }
+     qliV2KernelConstInfo.mBaseSize = qliV2KernelConstInfo.s1BaseSize * qliV2KernelConstInfo.gSize;
+diff -ruN a/quant_lightning_indexer_v2/op_kernel/arch35/vf/quant_lightning_indexer_v2_vector1.h b/quant_lightning_indexer_v2/op_kernel/arch35/vf/quant_lightning_indexer_v2_vector1.h
+--- a/quant_lightning_indexer_v2/op_kernel/arch35/vf/quant_lightning_indexer_v2_vector1.h	2026-12-23 19:29:06
++++ b/quant_lightning_indexer_v2/op_kernel/arch35/vf/quant_lightning_indexer_v2_vector1.h	2026-12-23 19:29:06
+@@ -2373,33 +2373,28 @@
+     static_assert(std::is_same_v<SCORE_T, uint16_t>);
+     static_assert(std::is_same_v<WEIGHT_T, float>);
+     // 暂只支持这四种情况, 后续改成循环
+-    if (s1ProcNum != 1 && s1ProcNum != 2 && s1ProcNum != 3 && s1ProcNum != 4) {
++    if (s1ProcNum <= 0) {
+         return;
+     }
+ 
+     (void)qkVLStride;
+-
++    __ubuf__ bfloat16_t* weightTemp0 = (__ubuf__ bfloat16_t*)weightTemp_.GetPhyAddr();
++    __ubuf__ bfloat16_t* weightTemp1 = weightTemp0 + 128;
++    __ubuf__ bfloat16_t* weightTemp2 = weightTemp0 + 512;
++    __ubuf__ bfloat16_t* weightTemp3 = weightTemp0 + 640;
++#if (defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202))
+     __ubuf__ uint16_t* out0 = (__ubuf__ uint16_t*)out_.GetPhyAddr();
+     __ubuf__ uint16_t* out1 = out0 + outStride;
+     __ubuf__ uint16_t* out2 = out1 + outStride;
+     __ubuf__ uint16_t* out3 = out2 + outStride;
+-
+     __ubuf__ bfloat16_t* qk0 = (__ubuf__ bfloat16_t*)qk_.GetPhyAddr();
+     __ubuf__ bfloat16_t* qk1 = qk0;
+     __ubuf__ bfloat16_t* qk2 = qk0;
+     __ubuf__ bfloat16_t* qk3 = qk0;
+-
+     __ubuf__ float* weight0 = (__ubuf__ float*)weight_.GetPhyAddr();
+     __ubuf__ float* weight1 = weight0 + weightStride;
+     __ubuf__ float* weight2 = weight1 + weightStride;
+     __ubuf__ float* weight3 = weight2 + weightStride;
+-
+-    __ubuf__ bfloat16_t* weightTemp0 = (__ubuf__ bfloat16_t*)weightTemp_.GetPhyAddr();
+-    __ubuf__ bfloat16_t* weightTemp1 = weightTemp0 + 128;
+-    __ubuf__ bfloat16_t* weightTemp2 = weightTemp0 + 512;
+-    __ubuf__ bfloat16_t* weightTemp3 = weightTemp0 + 640;
+-
+-#if (defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202))
+     uint32_t gStride = static_cast<uint32_t>(gSize) * UB_BANK_DEPTH_STRIDE_1K / sizeof(bfloat16_t);
+     uint32_t oneBankStride = UB_BANK_STRIDE / sizeof(bfloat16_t);
+     if (s1ProcNum <= 2) {
+@@ -2409,11 +2404,6 @@
+         qk2 = qk0 + oneBankStride;
+         qk3 = qk0 + gStride + oneBankStride;
+     }
+-#else
+-    qk1 = qk0 + qkStride;
+-    qk2 = qk1 + qkStride;
+-    qk3 = qk2 + qkStride;
+-#endif
+     if (s1ProcNum == 1) {
+         MulWeightAndReduceSumFP4OneRowsVF(out0, qk0, weight0, weightTemp1, static_cast<uint16_t>(gSize));
+     } else if (s1ProcNum == 2) {
+@@ -2427,6 +2417,20 @@
+                                            weight3, weightTemp0, weightTemp1, weightTemp2, weightTemp3,
+                                            static_cast<uint16_t>(gSize));
+     }
++#else
++    for (int row = 0; row < s1ProcNum; row += 2) {
++        __ubuf__ uint16_t* out0 = (__ubuf__ uint16_t*)out_.GetPhyAddr() + row * outStride;
++        __ubuf__ bfloat16_t* qk0 = (__ubuf__ bfloat16_t*)qk_.GetPhyAddr() + row * qkStride;
++        __ubuf__ float* weight0 = (__ubuf__ float*)weight_.GetPhyAddr() + row * weightStride;
++        if (row + 1 < s1ProcNum) {
++            MulWeightAndReduceSumFP4TwoRowsVF(out0, out0 + outStride, qk0, qk0 + qkStride,
++                                              weight0, weight0 + weightStride, weightTemp1, weightTemp3,
++                                              static_cast<uint16_t>(gSize));
++        } else {
++            MulWeightAndReduceSumFP4OneRowsVF(out0, qk0, weight0, weightTemp1, static_cast<uint16_t>(gSize));
++        }
++    }
++#endif
+ }
+ template <typename QK_T, typename SCORE_T, typename WEIGHT_T>
+ __aicore__ inline void BatchMulWeightAndReduceSumMX(const LocalTensor<SCORE_T>& out_,
+diff -ruN a/quant_lightning_indexer_v2_metadata/op_kernel_aicpu/quant_lightning_indexer_v2_metadata_aicpu.cpp b/quant_lightning_indexer_v2_metadata/op_kernel_aicpu/quant_lightning_indexer_v2_metadata_aicpu.cpp
+--- a/quant_lightning_indexer_v2_metadata/op_kernel_aicpu/quant_lightning_indexer_v2_metadata_aicpu.cpp	2026-12-23 19:29:06
++++ b/quant_lightning_indexer_v2_metadata/op_kernel_aicpu/quant_lightning_indexer_v2_metadata_aicpu.cpp	2026-12-23 19:29:06
+@@ -318,6 +318,11 @@
+     } else {
+         if (static_cast<uint32_t>(topk_) > TOPK_6K) {
+             s1BaseSize_ = S1_BASE_SIZE_SMALL;
++        } else if (validSocVersion == ValidSocVersion::ASCEND950 &&
++                   (quantMode_ == static_cast<int32_t>(QUANT_MODE_MXFP8) ||
++                    quantMode_ == static_cast<int32_t>(QUANT_MODE_MXFP4)) &&
++                   groupSize_ > 0U && groupSize_ <= 8U) {
++            s1BaseSize_ = 32U;
+         }
+         mBaseSize_ = s1BaseSize_ * groupSize_;
+         s2BaseSize_ = 128U;
+@@ -623,7 +628,7 @@
+     }
+     // LD（跨核 S2 切分 + AIV 归约）与非 DCP 使用同一套阈值判断。
+     // DCP 的 maxS2Size_ 已按可见本地前缀统计，不会因 padding 后的本地 L 误开。
+-    if (maxS2Size_ < static_cast<uint32_t>(topk_)) {
++    if (s1BaseSize_ > 4U || maxS2Size_ < static_cast<uint32_t>(topk_)) {
+         supportFd_ = false;
+         return;
+     }
+diff -ruN a/quant_lightning_indexer_v2_metadata/op_kernel_aicpu/quant_lightning_indexer_v2_metadata_aicpu.h b/quant_lightning_indexer_v2_metadata/op_kernel_aicpu/quant_lightning_indexer_v2_metadata_aicpu.h
+--- a/quant_lightning_indexer_v2_metadata/op_kernel_aicpu/quant_lightning_indexer_v2_metadata_aicpu.h	2026-12-23 19:29:06
++++ b/quant_lightning_indexer_v2_metadata/op_kernel_aicpu/quant_lightning_indexer_v2_metadata_aicpu.h	2026-12-23 19:29:06
+@@ -35,6 +35,7 @@
+ constexpr uint32_t QUANT_MODE_FP8 = 1;
+ constexpr uint32_t QUANT_MODE_INT8 = 2;
+ constexpr uint32_t QUANT_MODE_MXFP8 = 3;
++constexpr uint32_t QUANT_MODE_MXFP4 = 5;
+ 
+ // fast 模板常量，与主算子 host tiling（FAST_S1_TILE_ROWS 等）和 fast kernel 侧保持一致。
+ // fast 判定集已下沉共享头 Qliv2IsFastTemplateEligible，本地不再保留副本。

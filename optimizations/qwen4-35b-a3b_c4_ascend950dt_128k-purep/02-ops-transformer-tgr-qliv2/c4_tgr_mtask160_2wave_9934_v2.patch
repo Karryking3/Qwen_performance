@@ -1,0 +1,72 @@
+diff -ruN a/op_host/text_gated_residual_tiling.cpp b/op_host/text_gated_residual_tiling.cpp
+--- a/op_host/text_gated_residual_tiling.cpp	2026-12-23 19:15:22
++++ b/op_host/text_gated_residual_tiling.cpp	2026-12-23 19:15:22
+@@ -367,7 +367,7 @@
+     // A5 merged C0: one 128-row FP32 accumulator and two BF16 L0B slots.
+     // Down and gate start at aligned column boundaries; unsupported shapes keep keys 0/1.
+     if (ascendcPlatform.GetCurNpuArch() == NpuArch::DAV_3510 && smallN == 0u && useCombine && R > 0u && R % 16u == 0u &&
+-        C > 0u && C <= 16u && R <= 512u - HcAlignUp(C, 16u)) {
++        C > 0u && C <= 16u && R <= 384u - HcAlignUp(C, 16u)) {
+         tilingKey = 8u + c1Swizzle;
+     }
+     if (M < usedAic) {
+diff -ruN a/op_kernel/arch35/catlass_ext/block_mmad_pingpong_preload_tla.hpp b/op_kernel/arch35/catlass_ext/block_mmad_pingpong_preload_tla.hpp
+--- a/op_kernel/arch35/catlass_ext/block_mmad_pingpong_preload_tla.hpp	2026-12-23 19:15:22
++++ b/op_kernel/arch35/catlass_ext/block_mmad_pingpong_preload_tla.hpp	2026-12-23 19:15:22
+@@ -262,7 +262,7 @@
+     CATLASS_DEVICE void CopyB(Copy& copy, Dst& dst, Src& src, Gate const* gateB, uint32_t kOffset, uint32_t kActual,
+                               uint32_t downCols, uint32_t gateCols)
+     {
+-        if constexpr (L1_TILE_N == 512) {
++        if constexpr (L1_TILE_N == 512 || L1_TILE_N == 384) {
+             auto downDst = GetTile(dst, tla::MakeCoord(0, 0), tla::MakeShape(kActual, downCols));
+             auto downSrc = GetTile(src, tla::MakeCoord(0, 0), tla::MakeShape(kActual, downCols));
+             auto gateDst = GetTile(dst, tla::MakeCoord(0, downCols), tla::MakeShape(kActual, gateCols));
+@@ -568,7 +568,7 @@
+             AscendC::SetFlag<AscendC::HardEvent::M_FIX>(l0CEventList[l0CListId]);
+             AscendC::WaitFlag<AscendC::HardEvent::M_FIX>(l0CEventList[l0CListId]);
+             callbackBeforeFixpipe();
+-            if constexpr (L1_TILE_N == 512) {
++            if constexpr (L1_TILE_N == 512 || L1_TILE_N == 384) {
+                 auto down = GetTile(tensorL0C, tla::MakeCoord(0, 0), tla::MakeShape(mBlockActual, downCols));
+                 auto gate = GetTile(tensorL0C, tla::MakeCoord(0, downCols),
+                                     tla::MakeShape(mBlockActual, nBlockActual - downCols));
+diff -ruN a/op_kernel/arch35/kernel/hc_forward_mul_sum_kernel.hpp b/op_kernel/arch35/kernel/hc_forward_mul_sum_kernel.hpp
+--- a/op_kernel/arch35/kernel/hc_forward_mul_sum_kernel.hpp	2026-12-23 19:15:22
++++ b/op_kernel/arch35/kernel/hc_forward_mul_sum_kernel.hpp	2026-12-23 19:15:22
+@@ -151,10 +151,10 @@
+     static constexpr bool ENABLE_UNIT_FLAG_C0 = false;
+     static constexpr uint32_t kC1L0CStages = HC_C1_L0C_STAGES;
+     static constexpr bool kC1L1Resident = true;
+-    static constexpr uint32_t L1M0 = 128u;
++    static constexpr uint32_t L1M0 = 160u;
+     static constexpr uint32_t L1N0 = HC_L1N0_LARGE;
+     static constexpr uint32_t L1K0 = 128u;
+-    static constexpr uint32_t L1M1 = 128u;
++    static constexpr uint32_t L1M1 = 160u;
+     static constexpr uint32_t L1N1 = HC_L1N1;
+     static constexpr uint32_t L0K0 = 32u;
+     static_assert(L0K0 * L1N0 * static_cast<int64_t>(sizeof(Element)) * L0B_STAGES_C0 <= 64u * 1024u,
+@@ -187,8 +187,8 @@
+         Gemm::Block::BlockMmadTla<DispatchPolicyC1, L1C1, L0C1, Element, Element, Element, void, TileCopyC1>;
+     using BlockSchedulerC1 = Gemm::Block::GemmIdentityBlockSwizzle<HC_A5_SWIZZLE_TILE_GROUP, C1SwizzleDir>;
+     using BlockMmadC0Merged =
+-        Gemm::Block::BlockMmadTla<DispatchPolicyC0Final, tla::Shape<tla::Int<128>, tla::Int<512>, tla::Int<128>>,
+-                                  tla::Shape<tla::Int<128>, tla::Int<512>, tla::Int<32>>, Element, Element, Element,
++        Gemm::Block::BlockMmadTla<DispatchPolicyC0Final, tla::Shape<tla::Int<160>, tla::Int<384>, tla::Int<128>>,
++                                  tla::Shape<tla::Int<160>, tla::Int<384>, tla::Int<32>>, Element, Element, Element,
+                                   void, TileCopyC0FinalPacked>;
+ 
+     struct Params {
+diff -ruN a/op_kernel/catlass_hc_forward_mul_sum_tiling_data.h b/op_kernel/catlass_hc_forward_mul_sum_tiling_data.h
+--- a/op_kernel/catlass_hc_forward_mul_sum_tiling_data.h	2026-12-23 19:15:22
++++ b/op_kernel/catlass_hc_forward_mul_sum_tiling_data.h	2026-12-23 19:15:22
+@@ -68,7 +68,7 @@
+ }
+ 
+ constexpr uint32_t HC_SMALL_M_THRESH = 896;
+-constexpr uint32_t HC_MTASK_LARGE = 128;
++constexpr uint32_t HC_MTASK_LARGE = 160;
+ constexpr uint32_t HC_MTASK_SMALL = 32;
+ constexpr uint32_t HC_L1M_SMALL = 32;
+ constexpr uint32_t HC_C0_L1M_SMALL = 16;

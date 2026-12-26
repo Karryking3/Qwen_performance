@@ -1,0 +1,724 @@
+--- a/op_host/op_api/aclnn_text_gated_residual.cpp	2026-12-23 10:21:05
++++ b/op_host/op_api/aclnn_text_gated_residual.cpp	2026-12-23 11:58:31
+@@ -21,6 +21,7 @@
+ #include "opdev/op_dfx.h"
+ #include "opdev/op_executor.h"
+ #include "opdev/op_log.h"
++#include "opdev/tensor_view_utils.h"
+ 
+ namespace {
+ constexpr int64_t HC_ACTIVATION_RANK = 3;
+@@ -125,18 +126,15 @@
+ extern "C" {
+ #endif
+ 
+-aclnnStatus aclnnTextGatedResidualGetWorkspaceSize(const aclTensor* x, const aclTensor* wDown, const aclTensor* wUp,
+-                                                   const aclTensor* wGateOptional, const aclTensor* gammaOptional,
+-                                                   int64_t channels, double eps, bool needBackward,
+-                                                   const aclTensor* mixed, const aclTensor* injectOptional,
+-                                                   const aclTensor* invRmsOptional, const aclTensor* downPreActOptional,
+-                                                   const aclTensor* upPreActOptional, uint64_t* workspaceSize,
+-                                                   aclOpExecutor** executor)
++static aclnnStatus TextGatedResidualGetWorkspaceSizeImpl(
++    const aclTensor* x, const aclTensor* wDown, const aclTensor* wUp, const aclTensor* wGateOptional,
++    const aclTensor* gammaOptional, const aclTensor* prevBlockOutOptional,
++    const aclTensor* prevInjectOptional, int64_t channels, double eps, bool needBackward, bool fuseCombine,
++    const aclTensor* mixed, const aclTensor* injectOptional, const aclTensor* invRmsOptional,
++    const aclTensor* downPreActOptional, const aclTensor* upPreActOptional, uint64_t* workspaceSize,
++    aclOpExecutor** executor)
+ {
+     const bool useCombine = wGateOptional != nullptr;
+-    L2_DFX_PHASE_1(aclnnTextGatedResidual,
+-                   DFX_IN(x, wDown, wUp, wGateOptional, gammaOptional, channels, eps, needBackward),
+-                   DFX_OUT(mixed, injectOptional, invRmsOptional, downPreActOptional, upPreActOptional));
+     const aclnnStatus paramStatus = CheckParams(x, wDown, wUp, mixed, wGateOptional, useCombine, channels, needBackward,
+                                                 invRmsOptional, downPreActOptional, upPreActOptional);
+     if (paramStatus != ACLNN_SUCCESS) {
+@@ -166,6 +164,30 @@
+                        "gamma must be FLOAT32.");
+         }
+     }
++    CHECK_COND((prevBlockOutOptional == nullptr) == (prevInjectOptional == nullptr), ACLNN_ERR_PARAM_INVALID,
++               "prev_block_out and prev_inject must be both provided or both nullptr.");
++    CHECK_COND(!fuseCombine || prevBlockOutOptional != nullptr, ACLNN_ERR_PARAM_INVALID,
++               "fuseCombine requires prev_block_out and prev_inject.");
++    if (prevBlockOutOptional != nullptr) {
++        CHECK_COND(!needBackward, ACLNN_ERR_PARAM_INVALID, "fused V0 combine does not support needBackward.");
++        CHECK_COND(IsContiguous(x), ACLNN_ERR_PARAM_INVALID,
++                   "x must be contiguous for in-place fused V0 combine.");
++        const int64_t b = x->GetViewShape().GetDim(0);
++        const int64_t s = x->GetViewShape().GetDim(1);
++        const int64_t h = x->GetViewShape().GetDim(HC_FEATURE_DIM) / channels;
++        CHECK_COND(prevBlockOutOptional->GetDataType() == x->GetDataType() &&
++                       prevBlockOutOptional->GetViewShape().GetDimNum() == HC_ACTIVATION_RANK &&
++                       prevBlockOutOptional->GetViewShape().GetDim(0) == b &&
++                       prevBlockOutOptional->GetViewShape().GetDim(1) == s &&
++                       prevBlockOutOptional->GetViewShape().GetDim(HC_FEATURE_DIM) == h,
++                   ACLNN_ERR_PARAM_INVALID, "prev_block_out must match x dtype and shape [B,S,H].");
++        CHECK_COND(prevInjectOptional->GetDataType() == x->GetDataType() &&
++                       prevInjectOptional->GetViewShape().GetDimNum() == HC_ACTIVATION_RANK &&
++                       prevInjectOptional->GetViewShape().GetDim(0) == b &&
++                       prevInjectOptional->GetViewShape().GetDim(1) == s &&
++                       prevInjectOptional->GetViewShape().GetDim(HC_FEATURE_DIM) == channels,
++                   ACLNN_ERR_PARAM_INVALID, "prev_inject must match x dtype and shape [B,S,C].");
++    }
+     if (useCombine) {
+         CHECK_COND(injectOptional != nullptr, ACLNN_ERR_PARAM_NULLPTR, "inject is required when w_gate is provided.");
+         CHECK_COND(injectOptional->GetDataType() == x->GetDataType() &&
+@@ -195,7 +217,7 @@
+     CHECK_RET(uniqueExecutor.get() != nullptr, ACLNN_ERR_INNER_CREATE_EXECUTOR);
+     auto executorPtr = uniqueExecutor.get();
+ 
+-    auto xCont = l0op::Contiguous(x, executorPtr);
++    const aclTensor* xCont = (prevBlockOutOptional != nullptr) ? x : l0op::Contiguous(x, executorPtr);
+     auto wDownCont = l0op::Contiguous(wDown, executorPtr);
+     auto wUpCont = l0op::Contiguous(wUp, executorPtr);
+     CHECK_RET(xCont != nullptr && wDownCont != nullptr && wUpCont != nullptr, ACLNN_ERR_INNER_NULLPTR);
+@@ -210,8 +232,17 @@
+         CHECK_RET(gammaCont != nullptr, ACLNN_ERR_INNER_NULLPTR);
+     }
+ 
++    const aclTensor* prevBlockOutCont = nullptr;
++    const aclTensor* prevInjectCont = nullptr;
++    if (prevBlockOutOptional != nullptr) {
++        prevBlockOutCont = l0op::Contiguous(prevBlockOutOptional, executorPtr);
++        prevInjectCont = l0op::Contiguous(prevInjectOptional, executorPtr);
++        CHECK_RET(prevBlockOutCont != nullptr && prevInjectCont != nullptr, ACLNN_ERR_INNER_NULLPTR);
++    }
+     auto outputs = l0op::TextGatedResidual(xCont, wDownCont, wUpCont, wGateCont, gammaCont, channels,
+-                                           static_cast<float>(eps), needBackward, executorPtr);
++                                           static_cast<float>(eps), needBackward, executorPtr,
++                                           prevBlockOutCont, prevInjectCont,
++                                           fuseCombine || prevBlockOutOptional != nullptr);
+     CHECK_RET(outputs[0] != nullptr, ACLNN_ERR_INNER_NULLPTR);
+     CHECK_RET(l0op::ViewCopy(outputs[0], mixed, executorPtr) != nullptr, ACLNN_ERR_INNER_NULLPTR);
+     if (useCombine) {
+@@ -226,6 +257,37 @@
+     *workspaceSize = uniqueExecutor->GetWorkspaceSize();
+     uniqueExecutor.ReleaseTo(executor);
+     return ACLNN_SUCCESS;
++}
++
++aclnnStatus aclnnTextGatedResidualGetWorkspaceSize(const aclTensor* x, const aclTensor* wDown, const aclTensor* wUp,
++                                                   const aclTensor* wGateOptional, const aclTensor* gammaOptional,
++                                                   int64_t channels, double eps, bool needBackward,
++                                                   const aclTensor* mixed, const aclTensor* injectOptional,
++                                                   const aclTensor* invRmsOptional, const aclTensor* downPreActOptional,
++                                                   const aclTensor* upPreActOptional, uint64_t* workspaceSize,
++                                                   aclOpExecutor** executor)
++{
++    L2_DFX_PHASE_1(aclnnTextGatedResidual,
++                   DFX_IN(x, wDown, wUp, wGateOptional, gammaOptional, channels, eps, needBackward),
++                   DFX_OUT(mixed, injectOptional, invRmsOptional, downPreActOptional, upPreActOptional));
++    return TextGatedResidualGetWorkspaceSizeImpl(x, wDown, wUp, wGateOptional, gammaOptional, nullptr, nullptr,
++                                                 channels, eps, needBackward, false, mixed, injectOptional,
++                                                 invRmsOptional, downPreActOptional, upPreActOptional,
++                                                 workspaceSize, executor);
++}
++
++aclnnStatus aclnnTextGatedResidualV2GetWorkspaceSize(
++    aclTensor* x, const aclTensor* wDown, const aclTensor* wUp, const aclTensor* wGateOptional,
++    const aclTensor* gammaOptional, const aclTensor* prevBlockOutOptional,
++    const aclTensor* prevInjectOptional, int64_t channels, double eps, bool needBackward, bool fuseCombine,
++    const aclTensor* mixed, const aclTensor* injectOptional, const aclTensor* invRmsOptional,
++    const aclTensor* downPreActOptional, const aclTensor* upPreActOptional, uint64_t* workspaceSize,
++    aclOpExecutor** executor)
++{
++    return TextGatedResidualGetWorkspaceSizeImpl(x, wDown, wUp, wGateOptional, gammaOptional, prevBlockOutOptional,
++                                                 prevInjectOptional, channels, eps, needBackward, fuseCombine,
++                                                 mixed, injectOptional, invRmsOptional, downPreActOptional,
++                                                 upPreActOptional, workspaceSize, executor);
+ }
+ 
+ aclnnStatus aclnnTextGatedResidual(void* workspace, uint64_t workspaceSize, aclOpExecutor* executor, aclrtStream stream)
+--- a/op_host/op_api/aclnn_text_gated_residual.h	2026-12-23 10:21:05
++++ b/op_host/op_api/aclnn_text_gated_residual.h	2026-12-23 11:58:31
+@@ -54,6 +54,14 @@
+  * @param stream [输入] AscendCL Stream。
+  * @return ACLNN_SUCCESS或对应错误码。
+  */
++ACLNN_API aclnnStatus aclnnTextGatedResidualV2GetWorkspaceSize(
++    aclTensor* x, const aclTensor* wDown, const aclTensor* wUp, const aclTensor* wGateOptional,
++    const aclTensor* gammaOptional, const aclTensor* prevBlockOutOptional,
++    const aclTensor* prevInjectOptional, int64_t channels, double eps, bool needBackward, bool fuseCombine,
++    const aclTensor* mixed, const aclTensor* injectOptional, const aclTensor* invRmsOptional,
++    const aclTensor* downPreActOptional, const aclTensor* upPreActOptional, uint64_t* workspaceSize,
++    aclOpExecutor** executor);
++
+ ACLNN_API aclnnStatus aclnnTextGatedResidual(void* workspace, uint64_t workspaceSize, aclOpExecutor* executor,
+                                              aclrtStream stream);
+ 
+--- a/op_host/op_api/text_gated_residual.cpp	2026-12-23 10:21:05
++++ b/op_host/op_api/text_gated_residual.cpp	2026-12-23 11:58:31
+@@ -22,9 +22,12 @@
+ const std::array<const aclTensor*, 5> TextGatedResidual(const aclTensor* x, const aclTensor* wDown,
+                                                         const aclTensor* wUp, const aclTensor* wGateOptional,
+                                                         const aclTensor* gammaOptional, int64_t channels, float eps,
+-                                                        bool needBackward, aclOpExecutor* executor)
++                                                        bool needBackward, aclOpExecutor* executor,
++                                                        const aclTensor* prevBlockOutOptional,
++                                                        const aclTensor* prevInjectOptional, bool fuseCombine)
+ {
+-    L0_DFX(TextGatedResidual, x, wDown, wUp, wGateOptional, gammaOptional, channels, eps, needBackward);
++    L0_DFX(TextGatedResidual, x, wDown, wUp, wGateOptional, gammaOptional, prevBlockOutOptional,
++           prevInjectOptional, channels, eps, needBackward, fuseCombine);
+     const auto dtype = x->GetDataType();
+     constexpr auto format = Format::FORMAT_ND;
+     auto mixed = executor->AllocTensor(dtype, format, format);
+@@ -36,16 +39,20 @@
+         OP_LOGE(ACLNN_ERR_INNER_NULLPTR, "TextGatedResidual output allocation failed.");
+         return {nullptr, nullptr, nullptr, nullptr, nullptr};
+     }
+-    auto ret =
+-        INFER_SHAPE(TextGatedResidual, OP_INPUT(x, wDown, wUp, wGateOptional, gammaOptional),
+-                    OP_OUTPUT(mixed, inject, invRms, downPreAct, upPreAct), OP_ATTR(channels, eps, needBackward));
++    auto ret = INFER_SHAPE(TextGatedResidual,
++                           OP_INPUT(x, wDown, wUp, wGateOptional, gammaOptional, prevBlockOutOptional,
++                                    prevInjectOptional),
++                           OP_OUTPUT(mixed, inject, invRms, downPreAct, upPreAct),
++                           OP_ATTR(channels, eps, needBackward, fuseCombine));
+     if (ret != ACLNN_SUCCESS) {
+         OP_LOGE(ACLNN_ERR_PARAM_INVALID, "TextGatedResidual InferShape failed.");
+         return {nullptr, nullptr, nullptr, nullptr, nullptr};
+     }
+-    ret = ADD_TO_LAUNCHER_LIST_AICORE(TextGatedResidual, OP_INPUT(x, wDown, wUp, wGateOptional, gammaOptional),
++    ret = ADD_TO_LAUNCHER_LIST_AICORE(TextGatedResidual,
++                                      OP_INPUT(x, wDown, wUp, wGateOptional, gammaOptional,
++                                               prevBlockOutOptional, prevInjectOptional),
+                                       OP_OUTPUT(mixed, inject, invRms, downPreAct, upPreAct),
+-                                      OP_ATTR(channels, eps, needBackward));
++                                      OP_ATTR(channels, eps, needBackward, fuseCombine));
+     if (ret != ACLNN_SUCCESS) {
+         OP_LOGE(ACLNN_ERR_PARAM_INVALID, "ADD_TO_LAUNCHER_LIST_AICORE TextGatedResidual failed.");
+         return {nullptr, nullptr, nullptr, nullptr, nullptr};
+--- a/op_host/op_api/text_gated_residual.h	2026-12-23 10:21:05
++++ b/op_host/op_api/text_gated_residual.h	2026-12-23 11:58:31
+@@ -17,7 +17,10 @@
+ const std::array<const aclTensor*, 5> TextGatedResidual(const aclTensor* x, const aclTensor* wDown,
+                                                         const aclTensor* wUp, const aclTensor* wGateOptional,
+                                                         const aclTensor* gammaOptional, int64_t channels, float eps,
+-                                                        bool needBackward, aclOpExecutor* executor);
++                                                        bool needBackward, aclOpExecutor* executor,
++                                                        const aclTensor* prevBlockOutOptional = nullptr,
++                                                        const aclTensor* prevInjectOptional = nullptr,
++                                                        bool fuseCombine = false);
+ } // namespace l0op
+ 
+ #endif
+--- a/op_host/text_gated_residual_def.cpp	2026-12-23 10:21:05
++++ b/op_host/text_gated_residual_def.cpp	2026-12-23 11:58:31
+@@ -46,6 +46,18 @@
+             .Format({ge::FORMAT_ND, ge::FORMAT_ND})
+             .UnknownShapeFormat({ge::FORMAT_ND, ge::FORMAT_ND})
+             .AutoContiguous();
++        this->Input("prev_block_out")
++            .ParamType(OPTIONAL)
++            .DataType({ge::DT_FLOAT16, ge::DT_BF16})
++            .Format({ge::FORMAT_ND, ge::FORMAT_ND})
++            .UnknownShapeFormat({ge::FORMAT_ND, ge::FORMAT_ND})
++            .AutoContiguous();
++        this->Input("prev_inject")
++            .ParamType(OPTIONAL)
++            .DataType({ge::DT_FLOAT16, ge::DT_BF16})
++            .Format({ge::FORMAT_ND, ge::FORMAT_ND})
++            .UnknownShapeFormat({ge::FORMAT_ND, ge::FORMAT_ND})
++            .AutoContiguous();
+         this->Output("mixed")
+             .ParamType(REQUIRED)
+             .DataType({ge::DT_FLOAT16, ge::DT_BF16})
+@@ -75,6 +87,7 @@
+         this->Attr("channels").AttrType(REQUIRED).Int();
+         this->Attr("eps").AttrType(OPTIONAL).Float(1e-6f);
+         this->Attr("need_backward").AttrType(OPTIONAL).Bool(false);
++        this->Attr("fuse_combine").AttrType(OPTIONAL).Bool(false);
+ 
+         OpAICoreConfig config;
+         config.DynamicCompileStaticFlag(true)
+--- a/op_host/text_gated_residual_infershape.cpp	2026-12-23 10:21:05
++++ b/op_host/text_gated_residual_infershape.cpp	2026-12-23 11:58:31
+@@ -48,6 +48,23 @@
+         wu->GetDim(1) != wd->GetDim(0))
+         return ge::GRAPH_FAILED;
+     const int64_t hidden = d / *channelsPtr;
++    const auto* prevBlockOut = context->GetOptionalInputShape(5);
++    const auto* prevInject = context->GetOptionalInputShape(6);
++    if ((prevBlockOut == nullptr) != (prevInject == nullptr)) {
++        return ge::GRAPH_FAILED;
++    }
++    if (prevBlockOut != nullptr) {
++        if (prevBlockOut->GetDimNum() != HC_ACTIVATION_RANK ||
++            prevBlockOut->GetDim(0) != xShape->GetDim(0) ||
++            prevBlockOut->GetDim(1) != xShape->GetDim(1) ||
++            prevBlockOut->GetDim(HC_FEATURE_DIM) != hidden ||
++            prevInject->GetDimNum() != HC_ACTIVATION_RANK ||
++            prevInject->GetDim(0) != xShape->GetDim(0) ||
++            prevInject->GetDim(1) != xShape->GetDim(1) ||
++            prevInject->GetDim(HC_FEATURE_DIM) != *channelsPtr) {
++            return ge::GRAPH_FAILED;
++        }
++    }
+     mixedShape->SetDimNum(HC_ACTIVATION_RANK);
+     mixedShape->SetDim(0, xShape->GetDim(0));
+     mixedShape->SetDim(1, xShape->GetDim(1));
+--- a/op_host/text_gated_residual_tiling.cpp	2026-12-23 10:21:05
++++ b/op_host/text_gated_residual_tiling.cpp	2026-12-23 11:58:31
+@@ -14,6 +14,8 @@
+ 
+ #include <cstdint>
+ #include <cmath>
++#include <cstdlib>
++#include <cstring>
+ #include <limits>
+ #include <initializer_list>
+ #include <register/op_impl_registry.h>
+@@ -34,9 +36,19 @@
+ constexpr size_t INPUT_W_UP = 2;
+ constexpr size_t INPUT_W_GATE = 3;
+ constexpr size_t INPUT_GAMMA = 4;
++constexpr size_t INPUT_PREV_BLOCK_OUT = 5;
++constexpr size_t INPUT_PREV_INJECT = 6;
+ constexpr size_t ATTR_CHANNELS = 0;
+ constexpr size_t ATTR_EPS = 1;
+ constexpr size_t ATTR_NEED_BACKWARD = 2;
++constexpr size_t ATTR_FUSE_COMBINE = 3;
++constexpr uint32_t V0_ONEVF_UB_LIMIT = 196640u;
++
++bool EnvFlagEnabled(const char* name)
++{
++    const char* val = std::getenv(name);
++    return val != nullptr && std::strcmp(val, "1") == 0;
++}
+ constexpr uint32_t M_TASK_LARGE = HC_MTASK_LARGE;
+ constexpr uint32_t M_TASK_SMALL = HC_MTASK_SMALL;
+ constexpr uint32_t L1_M_SMALL = HC_L1M_SMALL;
+@@ -379,6 +391,52 @@
+         }
+     }
+ 
++    // P2-S3: V0 in-place combine_final fusion validation & fallback switch.
++    // Reject any unsupported shape/arch/dtype or disabled flag via GRAPH_FAILED
++    // so callers cleanly fall back to unfused combine() + mix().
++    const auto prevBlockOutShapePtr = context->GetOptionalInputShape(INPUT_PREV_BLOCK_OUT);
++    const auto prevInjectShapePtr = context->GetOptionalInputShape(INPUT_PREV_INJECT);
++    const bool hasPrevBlockOut = prevBlockOutShapePtr != nullptr;
++    const bool hasPrevInject = prevInjectShapePtr != nullptr;
++    const bool* fuseCombineAttrPtr = attrs->GetAttrPointer<bool>(ATTR_FUSE_COMBINE);
++    const bool fuseCombineAttr = (fuseCombineAttrPtr != nullptr && *fuseCombineAttrPtr);
++    if (hasPrevBlockOut != hasPrevInject || (fuseCombineAttr && !hasPrevBlockOut)) {
++        return ge::GRAPH_FAILED;
++    }
++    uint32_t fuseCombine = 0u;
++    if (hasPrevBlockOut) {
++        if (EnvFlagEnabled("Q4_TGR_DISABLE_V0_COMBINE")) {
++            return ge::GRAPH_FAILED;
++        }
++        const bool isA5Large = ascendcPlatform.GetCurNpuArch() == NpuArch::DAV_3510 && smallN == 0u &&
++                               needBackward == 0u;
++        const bool v0OneVfSupported =
++            C == 4u && D == C * H &&
++            ((xDesc->GetDataType() == ge::DT_BF16 && H == 2048u && R == 256u) ||
++             (R == 320u && (H == 2048u || H == 2560u)));
++        const auto prevBlockOutDesc = context->GetOptionalInputDesc(INPUT_PREV_BLOCK_OUT);
++        const auto prevInjectDesc = context->GetOptionalInputDesc(INPUT_PREV_INJECT);
++        if (!isA5Large || !v0OneVfSupported || prevBlockOutDesc == nullptr || prevInjectDesc == nullptr ||
++            prevBlockOutDesc->GetDataType() != xDesc->GetDataType() ||
++            prevInjectDesc->GetDataType() != xDesc->GetDataType()) {
++            return ge::GRAPH_FAILED;
++        }
++        const auto& prevOutShape = prevBlockOutShapePtr->GetStorageShape();
++        const auto& prevInjShape = prevInjectShapePtr->GetStorageShape();
++        if (prevOutShape.GetDimNum() != HC_ACTIVATION_RANK || prevOutShape.GetDim(0) != B ||
++            prevOutShape.GetDim(1) != S || prevOutShape.GetDim(HC_FEATURE_DIM) != static_cast<int64_t>(H) ||
++            prevInjShape.GetDimNum() != HC_ACTIVATION_RANK || prevInjShape.GetDim(0) != B ||
++            prevInjShape.GetDim(1) != S || prevInjShape.GetDim(HC_FEATURE_DIM) != static_cast<int64_t>(C)) {
++            return ge::GRAPH_FAILED;
++        }
++        const uint64_t v0UbBytes = static_cast<uint64_t>(4u) * D * szT + static_cast<uint64_t>(D) * 4u + 64u +
++                                   static_cast<uint64_t>(2u) * H * szT + 256u;
++        if (v0UbBytes > V0_ONEVF_UB_LIMIT) {
++            return ge::GRAPH_FAILED;
++        }
++        fuseCombine = 1u;
++    }
++
+     TextGatedResidualTilingData tiling;
+     tiling.set_B(B);
+     tiling.set_S(S);
+@@ -405,7 +463,7 @@
+     tiling.set_nWs(nWs);
+     tiling.set_nWsGate(nWsGate);
+     tiling.set_needBackward(needBackward);
+-    tiling.set_pad0(0);
++    tiling.set_fuseCombine(fuseCombine);
+     tiling.set_pad1(0u);
+     tiling.set_pad2(0);
+     tiling.set_pad3(0u);
+--- a/op_host/text_gated_residual_tiling.h	2026-12-23 10:21:05
++++ b/op_host/text_gated_residual_tiling.h	2026-12-23 11:58:31
+@@ -40,7 +40,7 @@
+ TILING_DATA_FIELD_DEF(uint32_t, nWs);
+ TILING_DATA_FIELD_DEF(uint32_t, nWsGate);
+ TILING_DATA_FIELD_DEF(uint32_t, needBackward);
+-TILING_DATA_FIELD_DEF(uint32_t, pad0);
++TILING_DATA_FIELD_DEF(uint32_t, fuseCombine);
+ TILING_DATA_FIELD_DEF(uint32_t, pad1);
+ TILING_DATA_FIELD_DEF(uint32_t, pad2);
+ TILING_DATA_FIELD_DEF(uint32_t, pad3);
+--- a/op_kernel/arch35/block/block_epilogue_hc_v0_large_onevf.hpp	2026-12-23 10:21:05
++++ b/op_kernel/arch35/block/block_epilogue_hc_v0_large_onevf.hpp	2026-12-23 11:58:31
+@@ -22,6 +22,43 @@
+ constexpr AscendC::Reg::CastTrait V0CastDown = {AscendC::Reg::RegLayout::ZERO, AscendC::Reg::SatMode::NO_SAT,
+                                                 AscendC::Reg::MaskMergeMode::ZEROING, AscendC::RoundMode::CAST_RINT};
+ 
++template <class E>
++__simd_vf__ inline void HcV0CombineInplaceVf(__ubuf__ E* residual, __ubuf__ E* prevOut,
++                                             float w0s, float w1s, float w2s, float w3s, uint32_t hidden)
++{
++    // Pure-vector VF (zero scalar UB access): matches hc.py::_hc_combine_final_kernel.
++    namespace R = AscendC::Reg;
++    R::RegTensor<float> x0, x1, o0, w0, w1, prod0, prod1;
++    R::RegTensor<E> nx0, nx1, no0;
++    R::MaskReg mask = R::CreateMask<float>();
++    const float wArr[4] = {w0s, w1s, w2s, w3s};
++#pragma unroll 1
++    for (uint16_t pair = 0; pair < 2u; ++pair) {
++        const uint32_t base0 = static_cast<uint32_t>(pair) * hidden * 2u;
++        const uint32_t base1 = base0 + hidden;
++        R::Duplicate(w0, wArr[pair * 2u], mask);
++        R::Duplicate(w1, wArr[pair * 2u + 1u], mask);
++#pragma unroll 1
++        for (uint16_t j = 0; j < hidden / 64u; ++j) {
++            const uint32_t off = static_cast<uint32_t>(j) * 64u;
++            R::LoadAlign<E, R::LoadDist::DIST_UNPACK_B16>(nx0, residual + base0 + off);
++            R::LoadAlign<E, R::LoadDist::DIST_UNPACK_B16>(nx1, residual + base1 + off);
++            R::LoadAlign<E, R::LoadDist::DIST_UNPACK_B16>(no0, prevOut + off);
++            R::Cast<float, E, V0CastUp>(x0, nx0, mask);
++            R::Cast<float, E, V0CastUp>(x1, nx1, mask);
++            R::Cast<float, E, V0CastUp>(o0, no0, mask);
++            R::Mul(prod0, o0, w0, mask);
++            R::Mul(prod1, o0, w1, mask);
++            R::Add(x0, x0, prod0, mask);
++            R::Add(x1, x1, prod1, mask);
++            R::Cast<E, float, V0CastDown>(nx0, x0, mask);
++            R::Cast<E, float, V0CastDown>(nx1, x1, mask);
++            R::StoreAlign<E, R::StoreDist::DIST_PACK_B32>(residual + base0 + off, nx0, mask);
++            R::StoreAlign<E, R::StoreDist::DIST_PACK_B32>(residual + base1 + off, nx1, mask);
++        }
++    }
++}
++
+ template <class E, bool HasGamma, bool SaveInv>
+ __simd_vf__ inline void HcV0NormVf(__ubuf__ E* dst, __ubuf__ E* src, __ubuf__ float* gamma, __ubuf__ float* invUb,
+                                    uint32_t hidden, float eps)
+@@ -118,7 +155,8 @@
+     template <class Resource>
+     CATLASS_DEVICE void operator()(Resource& resource, GM_ADDR x, GM_ADDR xn, GM_ADDR gamma, uint32_t rows, uint32_t d,
+                                    uint32_t channels, uint32_t hidden, float eps, bool hasGamma, bool disableSubSplit,
+-                                   GM_ADDR invRms, bool xnL2Disable, uint32_t taskRows = 0)
++                                   GM_ADDR invRms, bool xnL2Disable, uint32_t taskRows = 0,
++                                   GM_ADDR prevBlockOut = nullptr, GM_ADDR prevInject = nullptr)
+     {
+         using namespace AscendC;
+         static_assert(196640u <= Catlass::Arch::Ascend950::UB_SIZE, "V0 oneVF UB overflow");
+@@ -155,7 +193,90 @@
+         DataCopyExtParams invCopy{};
+         invCopy.blockCount = 1;
+         invCopy.blockLen = 4u * sizeof(float);
+-        if (doubleRows) {
++        const bool fuseCombine = doubleRows && (prevBlockOut != nullptr && prevInject != nullptr);
++        if (fuseCombine) {
++            // Safe 3-stage ping-pong V0 combine+norm: overlaps MTE2(row+1), V(row), MTE3(row-1).
++            // Max UB (H=2560): 4*20480 + 40960 + 64 + 2*5120 + 64 + 128 = 133376 B <= UB_SIZE.
++            static_assert(133376u <= Catlass::Arch::Ascend950::UB_SIZE, "V0 oneVF pipelined fuseCombine UB overflow");
++            const uint32_t prevOutRowBytes = hidden * sizeof(E);
++            const uint32_t prevOutBase = invOffset + 64u;
++            const uint32_t prevInjBase = prevOutBase + 2u * prevOutRowBytes;
++            const uint32_t prevInjF32Base = prevInjBase + 64u;
++            GlobalTensor<E> gPrevOut, gPrevInj;
++            gPrevOut.SetGlobalBuffer(reinterpret_cast<__gm__ E*>(prevBlockOut));
++            gPrevInj.SetGlobalBuffer(reinterpret_cast<__gm__ E*>(prevInject));
++            gPrevOut.SetL2CacheHint(AscendC::CacheMode::CACHE_MODE_DISABLE);
++            gPrevInj.SetL2CacheHint(AscendC::CacheMode::CACHE_MODE_DISABLE);
++            const DataCopyExtParams injCp{1u, static_cast<uint32_t>(channels * sizeof(E)), 0u, 0u, 0u};
++            const DataCopyPadExtParams<E> injPad{};
++            const event_t inEv[2] = {EVENT_ID0, EVENT_ID1};
++            const event_t outEv[2] = {EVENT_ID4, EVENT_ID5};
++            const event_t injEv[2] = {EVENT_ID6, EVENT_ID7};
++            for (uint32_t s = 0; s < 2u; ++s) {
++                SetFlag<HardEvent::MTE3_MTE2>(inEv[s]);
++                SetFlag<HardEvent::MTE3_V>(outEv[s]);
++            }
++            // Prologue: prefetch row == begin into stage 0
++            WaitFlag<HardEvent::MTE3_MTE2>(inEv[0]);
++            {
++                auto in0 = resource.ubBuf.template GetBufferByByte<E>(0u);
++                auto po0 = resource.ubBuf.template GetBufferByByte<E>(prevOutBase);
++                auto pi0 = resource.ubBuf.template GetBufferByByte<E>(prevInjBase);
++                HcCopyGmToUb(in0, gi[static_cast<uint64_t>(begin) * d], d);
++                HcCopyGmToUb(po0, gPrevOut[static_cast<uint64_t>(begin) * hidden], hidden);
++                DataCopyPad(pi0, gPrevInj[static_cast<uint64_t>(begin) * channels], injCp, injPad);
++                SetFlag<HardEvent::MTE2_V>(inEv[0]);
++            }
++            for (uint32_t row = begin; row < end; ++row) {
++                const uint32_t s = (row - begin) & 1u;
++                const uint32_t ns = s ^ 1u;
++                // Overlap next-row MTE2 with current-row Vector compute
++                if (row + 1u < end) {
++                    const uint64_t nextRow = static_cast<uint64_t>(row + 1u);
++                    WaitFlag<HardEvent::MTE3_MTE2>(inEv[ns]);
++                    auto nextIn = resource.ubBuf.template GetBufferByByte<E>(ns * rowBytes);
++                    auto nextPo = resource.ubBuf.template GetBufferByByte<E>(prevOutBase + ns * prevOutRowBytes);
++                    auto nextPi = resource.ubBuf.template GetBufferByByte<E>(prevInjBase + ns * 32u);
++                    HcCopyGmToUb(nextIn, gi[nextRow * d], d);
++                    HcCopyGmToUb(nextPo, gPrevOut[nextRow * hidden], hidden);
++                    DataCopyPad(nextPi, gPrevInj[nextRow * channels], injCp, injPad);
++                    SetFlag<HardEvent::MTE2_V>(inEv[ns]);
++                }
++                WaitFlag<HardEvent::MTE2_V>(inEv[s]);
++                auto input = resource.ubBuf.template GetBufferByByte<E>(s * rowBytes);
++                auto output = resource.ubBuf.template GetBufferByByte<E>((2u + s) * rowBytes);
++                auto inv = resource.ubBuf.template GetBufferByByte<float>(invOffset + s * 32u);
++                auto prevOutUb = resource.ubBuf.template GetBufferByByte<E>(prevOutBase + s * prevOutRowBytes);
++                auto prevInjUb = resource.ubBuf.template GetBufferByByte<E>(prevInjBase + s * 32u);
++                auto prevInjF32 = resource.ubBuf.template GetBufferByByte<float>(prevInjF32Base + s * 64u);
++                Cast(prevInjF32, prevInjUb, RoundMode::CAST_NONE, 16);
++                SetFlag<HardEvent::V_S>(injEv[s]);
++                WaitFlag<HardEvent::V_S>(injEv[s]);
++                const float w0 = prevInjF32.GetValue(0);
++                const float w1 = prevInjF32.GetValue(1);
++                const float w2 = prevInjF32.GetValue(2);
++                const float w3 = prevInjF32.GetValue(3);
++                WaitFlag<HardEvent::MTE3_V>(outEv[s]);
++                asc_vf_call<HcV0CombineInplaceVf<E>>(reinterpret_cast<__ubuf__ E*>(input.GetPhyAddr()),
++                                                     reinterpret_cast<__ubuf__ E*>(prevOutUb.GetPhyAddr()),
++                                                     w0, w1, w2, w3, hidden);
++                PipeBarrier<PIPE_V>();
++                Dispatch(output, input, gu, inv, hidden, eps, hasGamma, invRms != nullptr);
++                SetFlag<HardEvent::V_MTE3>(outEv[s]);
++                WaitFlag<HardEvent::V_MTE3>(outEv[s]);
++                HcCopyUbToGm(gi[static_cast<uint64_t>(row) * d], input, d);
++                SetFlag<HardEvent::MTE3_MTE2>(inEv[s]);
++                HcCopyUbToGm(go[static_cast<uint64_t>(row) * d], output, d);
++                if (invRms != nullptr)
++                    DataCopyPad(gr[static_cast<uint64_t>(row) * channels], inv, invCopy);
++                SetFlag<HardEvent::MTE3_V>(outEv[s]);
++            }
++            // Epilogue: drain exact +1 remaining credits on both stages (zero leaked events)
++            for (uint32_t s = 0; s < 2u; ++s) {
++                WaitFlag<HardEvent::MTE3_V>(outEv[s]);
++                WaitFlag<HardEvent::MTE3_MTE2>(inEv[s]);
++            }
++        } else if (doubleRows) {
+             const event_t inputEvents[2] = {EVENT_ID0, EVENT_ID1};
+             const event_t outputEvents[2] = {EVENT_ID4, EVENT_ID5};
+             bool inputReleased[2] = {false, false};
+--- a/op_kernel/arch35/kernel/hc_forward_mul_sum_kernel.hpp	2026-12-23 10:21:05
++++ b/op_kernel/arch35/kernel/hc_forward_mul_sum_kernel.hpp	2026-12-23 11:58:31
+@@ -197,6 +197,8 @@
+         GM_ADDR ptrWUp;
+         GM_ADDR ptrWGate;
+         GM_ADDR ptrGamma;
++        GM_ADDR ptrPrevBlockOut;
++        GM_ADDR ptrPrevInject;
+         GM_ADDR ptrMixed;
+         GM_ADDR ptrInject;
+         GM_ADDR ptrInvRms;
+@@ -359,15 +361,31 @@
+                     GM_ADDR injTask =
+                         params.ptrInject + static_cast<int64_t>(row) * channels * static_cast<int64_t>(sizeof(Element));
+                     if constexpr (std::is_same_v<Element, half> || std::is_same_v<Element, bfloat16_t>) {
+-                        if (channels == 4u && r == 320u && (hidden == 2048u || hidden == 2560u || hidden == 8192u) &&
+-                            d == channels * hidden) {
++                        const bool compactModel =
++                            std::is_same_v<Element, bfloat16_t> && hidden == 2048u && r == 256u;
++                        const bool originalModel =
++                            r == 320u && (hidden == 2048u || hidden == 2560u || hidden == 8192u);
++                        if (channels == 4u && (originalModel || compactModel) && d == channels * hidden) {
+                             Epilogue::LargeV0OneVf::BlockV0<Element> regV0;
++                            const bool fuseCombine =
++                                td->fuseCombine != 0u && params.ptrPrevBlockOut != nullptr &&
++                                params.ptrPrevInject != nullptr;
++                            GM_ADDR prevOutTask =
++                                fuseCombine ?
++                                    params.ptrPrevBlockOut +
++                                        static_cast<int64_t>(row) * hidden * static_cast<int64_t>(sizeof(Element)) :
++                                    nullptr;
++                            GM_ADDR prevInjTask =
++                                fuseCombine ?
++                                    params.ptrPrevInject +
++                                        static_cast<int64_t>(row) * channels * static_cast<int64_t>(sizeof(Element)) :
++                                    nullptr;
+                             regV0(resource, xTask, xnTask, params.ptrGamma, actualM, d, channels, hidden, eps, hasGamma,
+                                   false,
+                                   params.ptrInvRms == nullptr ?
+                                       nullptr :
+                                       params.ptrInvRms + static_cast<int64_t>(row) * channels * sizeof(float),
+-                                  true, mTask);
++                                  true, mTask, prevOutTask, prevInjTask);
+                         } else {
+                             blockV0(resource, xTask, xnTask, injTask, params.ptrWGate, params.ptrGamma, actualM, d,
+                                     channels, hidden, eps, useCombine, hasGamma, false,
+--- a/op_kernel/arch35/kernel/hc_small_fused_kernel.hpp	2026-12-23 10:21:05
++++ b/op_kernel/arch35/kernel/hc_small_fused_kernel.hpp	2026-12-23 11:58:31
+@@ -85,9 +85,9 @@
+     }
+     if (id >= cores)
+         return;
+-    uint32_t requested = td.pad0 >> 8u;
++    uint32_t requested = td.fuseCombine >> 8u;
+     bool gate = td.useCombine != 0u;
+-    bool reserve = gate && (td.pad0 & 1u) != 0;
++    bool reserve = gate && (td.fuseCombine & 1u) != 0;
+     uint32_t mn = ((M + TM - 1u) / TM) * 2u;
+     uint32_t sk = (cores - (reserve ? requested : 0u)) / mn;
+     uint32_t downTasks = mn * sk, ks = ((d + sk - 1u) / sk + 31u) / 32u * 32u;
+@@ -492,7 +492,7 @@
+         uint32_t tm = M <= 256u ? 128u : 256u, tail = M % tm;
+         bool reserve = M <= 128u;
+         uint32_t budget = reserve ? 8u : (tail > 0u && tail <= tm / 2u ? 14u : 28u);
+-        local.pad0 = (budget << 8u) | (reserve ? 1u : 0u);
++        local.fuseCombine = (budget << 8u) | (reserve ? 1u : 0u);
+         if (M <= 256u)
+             HcDownGateStageFast<128u, Element>(xn, wd, wg, rawDownRead, rawGate, workspaceRawBase, partial, local);
+         else
+--- a/op_kernel/arch35/small_model_a1b4/a1b4_hc_small_fused_kernel.hpp	2026-12-23 10:21:05
++++ b/op_kernel/arch35/small_model_a1b4/a1b4_hc_small_fused_kernel.hpp	2026-12-23 11:58:31
+@@ -132,9 +132,9 @@
+     }
+     if (id >= cores)
+         return;
+-    uint32_t requested = td.pad0 >> 8u;
++    uint32_t requested = td.fuseCombine >> 8u;
+     bool gate = td.useCombine != 0u;
+-    bool reserve = gate && (td.pad0 & 1u) != 0;
++    bool reserve = gate && (td.fuseCombine & 1u) != 0;
+     uint32_t mn = ((M + TM - 1u) / TM) * 2u;
+     uint32_t sk = (cores - (reserve ? requested : 0u)) / mn;
+     uint32_t downTasks = mn * sk, ks = ((d + sk - 1u) / sk + 31u) / 32u * 32u;
+@@ -1005,7 +1005,7 @@
+             uint32_t tm = M <= 256u ? 128u : 256u, tail = M % tm;
+             bool reserve = M <= 128u;
+             uint32_t budget = reserve ? cores / 4u : (tail > 0u && tail <= tm / 2u ? cores / 2u : cores);
+-            local.pad0 = (budget << 8u) | (reserve ? 1u : 0u);
++            local.fuseCombine = (budget << 8u) | (reserve ? 1u : 0u);
+             if (M <= 256u)
+                 HcDownGateStageFast<128u, Element>(xn, wd, wg, rawDownRead, rawGate, workspaceRawBase, partial, local,
+                                                    fuse ? act : nullptr, fuse ? inject : nullptr, nullptr);
+--- a/op_kernel/catlass_hc_forward_mul_sum_tiling_data.h	2026-12-23 10:21:05
++++ b/op_kernel/catlass_hc_forward_mul_sum_tiling_data.h	2026-12-23 11:58:31
+@@ -38,7 +38,7 @@
+     uint32_t nWs;
+     uint32_t nWsGate;
+     uint32_t needBackward;
+-    uint32_t pad0;
++    uint32_t fuseCombine;
+     uint32_t pad1;
+     uint32_t pad2;
+     uint32_t pad3;
+--- a/op_kernel/text_gated_residual.cpp	2026-12-23 10:21:05
++++ b/op_kernel/text_gated_residual.cpp	2026-12-23 11:58:31
+@@ -50,9 +50,10 @@
+ 
+ template <class Element, uint32_t C1SwizzleDir, bool SmallN, bool MergeC0 = false,
+           class Tiling = HcForwardMulSumTilingData>
+-__aicore__ inline void RunHcForward(GM_ADDR x, GM_ADDR wDown, GM_ADDR wUp, GM_ADDR wGate, GM_ADDR gamma, GM_ADDR mixed,
+-                                    GM_ADDR inject, GM_ADDR invRms, GM_ADDR downPreAct, GM_ADDR upPreAct,
+-                                    GM_ADDR userWs, GM_ADDR tiling, const Tiling& tilingData)
++__aicore__ inline void RunHcForward(GM_ADDR x, GM_ADDR wDown, GM_ADDR wUp, GM_ADDR wGate, GM_ADDR gamma,
++                                    GM_ADDR prevBlockOut, GM_ADDR prevInject, GM_ADDR mixed, GM_ADDR inject,
++                                    GM_ADDR invRms, GM_ADDR downPreAct, GM_ADDR upPreAct, GM_ADDR userWs,
++                                    GM_ADDR tiling, const Tiling& tilingData)
+ {
+ #if defined(__CCE_AICORE__) && __CCE_AICORE__ == 220
+     using Kernel = std::conditional_t<
+@@ -68,6 +69,14 @@
+     params.ptrWUp = wUp;
+     params.ptrWGate = wGate;
+     params.ptrGamma = gamma;
++#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
++    const bool fuseCombine = (tilingData.fuseCombine == 1u) && HcValidGm(prevBlockOut) && HcValidGm(prevInject);
++    params.ptrPrevBlockOut = fuseCombine ? prevBlockOut : nullptr;
++    params.ptrPrevInject = fuseCombine ? prevInject : nullptr;
++#else
++    (void)prevBlockOut;
++    (void)prevInject;
++#endif
+     params.ptrMixed = mixed;
+     params.ptrInject = inject;
+     const bool needBackward = (tilingData.needBackward == 1) && HcValidGm(invRms) && HcValidGm(downPreAct);
+@@ -114,7 +123,8 @@
+ } // namespace
+ 
+ extern "C" __global__ __aicore__ void text_gated_residual(GM_ADDR x, GM_ADDR w_down, GM_ADDR w_up, GM_ADDR w_gate,
+-                                                          GM_ADDR gamma, GM_ADDR mixed, GM_ADDR inject, GM_ADDR inv_rms,
++                                                          GM_ADDR gamma, GM_ADDR prev_block_out, GM_ADDR prev_inject,
++                                                          GM_ADDR mixed, GM_ADDR inject, GM_ADDR inv_rms,
+                                                           GM_ADDR down_pre_act, GM_ADDR up_pre_act, GM_ADDR workspace,
+                                                           GM_ADDR tiling)
+ {
+@@ -167,11 +177,11 @@
+     }
+ #endif
+     if (TILING_KEY_IS(0)) {
+-        RunHcForward<Element, 0, false>(x, w_down, w_up, w_gate, gamma, mixed, inject, inv_rms, down_pre_act,
+-                                        up_pre_act, userWs, tiling, tilingData);
++        RunHcForward<Element, 0, false>(x, w_down, w_up, w_gate, gamma, prev_block_out, prev_inject, mixed, inject,
++                                        inv_rms, down_pre_act, up_pre_act, userWs, tiling, tilingData);
+     } else if (TILING_KEY_IS(1)) {
+-        RunHcForward<Element, 1, false>(x, w_down, w_up, w_gate, gamma, mixed, inject, inv_rms, down_pre_act,
+-                                        up_pre_act, userWs, tiling, tilingData);
++        RunHcForward<Element, 1, false>(x, w_down, w_up, w_gate, gamma, prev_block_out, prev_inject, mixed, inject,
++                                        inv_rms, down_pre_act, up_pre_act, userWs, tiling, tilingData);
+     } else if (TILING_KEY_IS(2)) {
+ #if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
+         const bool cache = tilingData.needBackward == 1u && HcValidGm(inv_rms) && HcValidGm(down_pre_act);
+@@ -179,8 +189,8 @@
+             x, w_down, w_up, w_gate, gamma, mixed, inject, cache ? inv_rms : nullptr, cache ? down_pre_act : nullptr,
+             cache && HcValidGm(up_pre_act) ? up_pre_act : nullptr, userWs, tilingData);
+ #else
+-        RunHcForward<Element, 0, true>(x, w_down, w_up, w_gate, gamma, mixed, inject, inv_rms, down_pre_act, up_pre_act,
+-                                       userWs, tiling, tilingData);
++        RunHcForward<Element, 0, true>(x, w_down, w_up, w_gate, gamma, prev_block_out, prev_inject, mixed, inject,
++                                       inv_rms, down_pre_act, up_pre_act, userWs, tiling, tilingData);
+ #endif
+     } else if (TILING_KEY_IS(3)) {
+ #if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
+@@ -189,16 +199,16 @@
+             x, w_down, w_up, w_gate, gamma, mixed, inject, cache ? inv_rms : nullptr, cache ? down_pre_act : nullptr,
+             cache && HcValidGm(up_pre_act) ? up_pre_act : nullptr, userWs, tilingData);
+ #else
+-        RunHcForward<Element, 1, true>(x, w_down, w_up, w_gate, gamma, mixed, inject, inv_rms, down_pre_act, up_pre_act,
+-                                       userWs, tiling, tilingData);
++        RunHcForward<Element, 1, true>(x, w_down, w_up, w_gate, gamma, prev_block_out, prev_inject, mixed, inject,
++                                       inv_rms, down_pre_act, up_pre_act, userWs, tiling, tilingData);
+ #endif
+ #if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
+     } else if (TILING_KEY_IS(8)) {
+-        RunHcForward<Element, 0, false, true>(x, w_down, w_up, w_gate, gamma, mixed, inject, inv_rms, down_pre_act,
+-                                              up_pre_act, userWs, tiling, tilingData);
++        RunHcForward<Element, 0, false, true>(x, w_down, w_up, w_gate, gamma, prev_block_out, prev_inject, mixed,
++                                              inject, inv_rms, down_pre_act, up_pre_act, userWs, tiling, tilingData);
+     } else if (TILING_KEY_IS(9)) {
+-        RunHcForward<Element, 1, false, true>(x, w_down, w_up, w_gate, gamma, mixed, inject, inv_rms, down_pre_act,
+-                                              up_pre_act, userWs, tiling, tilingData);
++        RunHcForward<Element, 1, false, true>(x, w_down, w_up, w_gate, gamma, prev_block_out, prev_inject, mixed,
++                                              inject, inv_rms, down_pre_act, up_pre_act, userWs, tiling, tilingData);
+     } else if (TILING_KEY_IS(4) || TILING_KEY_IS(14)) {
+         Catlass::Gemm::Kernel::SmallModelA1B4::HcSmallFusedFast<Element>(x, w_down, w_up, w_gate, gamma, mixed, inject,
+                                                                          nullptr, nullptr, nullptr, userWs, tilingData);
+@@ -221,11 +231,11 @@
+ #endif
+ #if defined(__CCE_AICORE__) && __CCE_AICORE__ == 220
+     } else if (TILING_KEY_IS(8)) {
+-        RunHcForward<Element, 0, false, true>(x, w_down, w_up, w_gate, gamma, mixed, inject, inv_rms, down_pre_act,
+-                                              up_pre_act, userWs, tiling, tilingData);
++        RunHcForward<Element, 0, false, true>(x, w_down, w_up, w_gate, gamma, prev_block_out, prev_inject, mixed,
++                                              inject, inv_rms, down_pre_act, up_pre_act, userWs, tiling, tilingData);
+     } else if (TILING_KEY_IS(9)) {
+-        RunHcForward<Element, 1, false, true>(x, w_down, w_up, w_gate, gamma, mixed, inject, inv_rms, down_pre_act,
+-                                              up_pre_act, userWs, tiling, tilingData);
++        RunHcForward<Element, 1, false, true>(x, w_down, w_up, w_gate, gamma, prev_block_out, prev_inject, mixed,
++                                              inject, inv_rms, down_pre_act, up_pre_act, userWs, tiling, tilingData);
+     } else if (TILING_KEY_IS(4) || TILING_KEY_IS(14) || TILING_KEY_IS(20) || TILING_KEY_IS(21)) {
+         const bool eligible = (tilingData.M >= 1u && tilingData.M <= 64u) && tilingData.D == 10240u &&
+                               tilingData.R == 320u && tilingData.C == 4u && tilingData.H == 2560u &&

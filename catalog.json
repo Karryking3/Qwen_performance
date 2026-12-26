@@ -1,7 +1,28 @@
 {
-  "version": 1,
-  "project": "Qwen4-35B-A3B · 128K Pure-P Optimization (W4A8C8 · MXFP8)",
+  "version": 2,
+  "project": "Qwen4-35B-A3B · 128K Pure-P Optimization (W4A8C8 & W4A4C4)",
   "hardware": "Ascend950DT (28 AIC / 56 AIV, 1650 MHz), CANN 9.3.0.P253",
+  "cases": {
+    "qwen4-35b-a3b_c8_ascend950dt_128k-purep": {
+      "kv_type": "W4A8C8 (MXFP8)",
+      "page": "./index.html",
+      "achieved_raw_tok_s": 29645.3822,
+      "speedup_vs_h0": 1.802
+    },
+    "qwen4-35b-a3b_c4_ascend950dt_128k-purep": {
+      "kv_type": "W4A4C4 (MXFP4)",
+      "page": "./c4.html",
+      "h0_c4_tok_s": 17273.5728,
+      "target_1p8x_tok_s": 31092.431,
+      "achieved_raw_tok_s": 31100.05,
+      "wave30b_peak_raw_tok_s": 31153.79,
+      "speedup_vs_h0_c4": 1.8004,
+      "slo_rr023_avg_ttft_s": 8.241,
+      "gsm8k": "5/5 (byte-identical)",
+      "niah_128k": "5/5",
+      "prefix_cache_hits": 0.0
+    }
+  },
   "target": {
     "h0_tok_s": 16451.723,
     "b8_tok_s": 24060.3135,

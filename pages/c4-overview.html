@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>C4 端到端进展总览与验收记分牌 · Qwen4 128K 纯P</title>
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg">
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<main>
+  <header>
+    <div class="eyebrow"><a href="../c4.html">← 返回 C4 首页</a> · <a href="../index.html">C8 首页</a> · C4 PERFORMANCE OVERVIEW</div>
+    <h1>C4 (MXFP4) 端到端总览与<span>Wave 31 记分牌</span></h1>
+    <p class="lead">官方 1P1D Coordinator 实测（<code>131072→1</code>、<code>c=16</code>、<code>--no-enable-prefix-caching</code>、无 <code>--profiler-config</code>、<code>W4A4C4 / --kv-cache-dtype mxfp4</code>）。纯净基线 <code>H0_C4 = 17,273.5728 tok/s</code>，<code>1.8×</code> 目标线 <code>31,092.4310 tok/s</code>。</p>
+  </header>
+
+  <section class="prose-panel">
+    <h2>1. 终版验收记分牌（Wave 31 固化冷启动 · 零手工 hot-swap）</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>验收项</th><th>Run / 口径</th><th>实测结果</th><th>门槛 / 目标</th><th>结论</th></tr></thead>
+        <tbody>
+          <tr><td>1P1D 饱和 RAW（稳态热轮）</td><td>Wave 31 固化冷启动</td><td><strong>31,100.05 tok/s</strong>（4.2146 s/req）</td><td>≥ 31,092.43 tok/s</td><td>✅ PASS（1.8004× H0_C4）</td></tr>
+          <tr><td>Wave 30B 首轮 / 独立复测</td><td><code>oDynH5</code> / <code>6M1xmR</code></td><td><strong>31,153.79 / 31,101.03 tok/s</strong></td><td>≥ 31,092.43 tok/s</td><td>✅ 连续 3 次稳态热轮全过线</td></tr>
+          <tr><td>请求成功 / 失败</td><td>全部 5 轮终验</td><td>16 / 0（<code>EXIT_STATUS=0</code>）</td><td>16 / 0</td><td>✅ PASS</td></tr>
+          <tr><td>Prefix Cache Hits</td><td>P 侧本地 / 外部增量</td><td>0.0 / 0.0</td><td>0.0 / 0.0</td><td>✅ PASS</td></tr>
+          <tr><td>1P1D SLO（<code>rr=0.10 / 0.20 / 0.23</code>）</td><td>同进程三档压测</td><td><strong>avg TTFT 5.21 / 7.23 / 8.24 s</strong>（24,642 tok/s @ 0.23）</td><td>avg TTFT &lt; 15 s</td><td>✅ 三档全绿</td></tr>
+          <tr><td>全量精度（同进程）</td><td>GSM8K / 128K NIAH / 1P1D</td><td><strong>GSM8K 5/5 完整 JSONL 逐字节一致 · 128K NIAH 5/5 · 1P1D 两项 PASS</strong></td><td>零放宽逐字节</td><td>✅ PASS</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="prose-panel">
+    <h2>2. 里程碑演进表（官方 1P1D RAW 热态，<code>c=16, rr=0</code>）</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Wave / 里程碑</th><th>Run ID</th><th>RAW (tok/s)</th><th>相对 H0_C4</th><th>核心改动与增量</th></tr></thead>
+        <tbody>
+          <tr><td>纯净基线 <code>H0_C4</code></td><td><code>XhgdfH</code></td><td>17,273.57</td><td>1.0000×</td><td><code>cc_qwen4_35b_rc</code> 零外挂 OPP（7.5880 s/req）</td></tr>
+          <tr><td>Wave 1（Triton A0/A1/A2/B）</td><td><code>7KNmyN</code></td><td>17,369.60</td><td>1.0056×</td><td>移植 C8 Triton 小核套（<code>-41.95 ms/req</code>）</td></tr>
+          <tr><td>Wave 1+（TGR <code>r=256</code> + D/E/F）</td><td><code>vy99Is</code></td><td>19,994.49</td><td>1.1575×</td><td>修复 TGR 漏判 <code>r=256</code> + <code>P2-S3</code> + D2/E4/F2（<code>-990.7 ms/req</code>）</td></tr>
+          <tr><td>Wave 2+3A（GBSA MXFP4 Direct-ELF）</td><td><code>MapwAX</code></td><td>22,285.87</td><td>1.2902×</td><td><code>KKVV-NZ-FP4</code> 三核 Direct-ELF + 消 <code>q_scale</code> AI_CPU（<code>-674.0 ms/req</code>）</td></tr>
+          <tr><td>Wave 3B-Clean（TGR V2 + v11 + G3B）</td><td><code>wC9fGM</code></td><td>22,628.88</td><td>1.3100×</td><td>打通 <code>Q4_TGR_FUSED_COMBINE=1</code> + Stage3 v11（<code>-89.15 ms/req</code>）</td></tr>
+          <tr><td>Wave 4B-Triton</td><td><code>qRMQBn</code></td><td>23,463.89</td><td>1.3584×</td><td><code>ROPE_ROWS</code> / <code>PLE_BODY</code> / <code>RING8</code> / <code>PACK8</code>（<code>-206.13 ms/req</code>）</td></tr>
+          <tr><td>Wave 5–6A（Stage3 v11b/v11c）</td><td><code>18QmvF</code></td><td>24,379.30</td><td>1.4114×</td><td>砍 <code>16/19 mem_bar(VST_VLD)</code>/tile（<code>-209.79 ms/req</code>）</td></tr>
+          <tr><td>Wave 6C（TGR 2-wave v2）</td><td><code>9e1Rer</code></td><td>25,297.90</td><td>1.4645×</td><td><code>mTask=160</code> 3 波→2 波，权重读减 18.75%（<code>-195.22 ms/req</code>）</td></tr>
+          <tr><td>Wave 10（QLIV2 <code>s1=32</code>）</td><td><code>Kuexwj</code></td><td>27,006.19</td><td>1.5634×</td><td><code>QuantLightningIndexerV2</code> <code>587.9→223.4 ms</code>（<code>-327.74 ms/req</code>）</td></tr>
+          <tr><td>Wave 11H（AscendC FA3 + HND KV）</td><td><code>NZ51jw</code></td><td>27,760.26</td><td>1.6071×</td><td>主 Q 10.06× / Indexer Q 3.82× / HND KV 1.90×（<code>-131.84 ms/req</code>）</td></tr>
+          <tr><td>Wave 12A+12B（Conv1d + Stage3）</td><td><code>Q5ZwdU</code></td><td>28,815.23</td><td>1.6682×</td><td>AscendC 卷积 <code>-44.5%</code> + Stage3 描述符合并 <code>-23.3%</code>（<code>-172.86 ms/req</code>）</td></tr>
+          <tr><td>Wave 17AC（ShadowPack + MoE 融合）</td><td><code>xIrqGH</code></td><td>29,544.14</td><td>1.7104×</td><td><code>15A</code> VF 向量化 + <code>17C</code> 路由融合量化 <code>-74.27 ms</code></td></tr>
+          <tr><td>Wave 18G（GDN 28 AIC）</td><td><code>bSmoP7</code></td><td>29,711.61</td><td>1.7201×</td><td>GDN 固定 8192 28 AIC 特化，首次热轮超 C8</td></tr>
+          <tr><td>Wave 20B（GDN 跨步直读 12288）</td><td><code>1FYA0O</code></td><td>30,011.01</td><td>1.7374×</td><td>消除 8192 连续化搬运（<code>-56.57 ms/req</code>，首破 30K）</td></tr>
+          <tr><td>Wave 21VH + 22Q（Gate/Scatter/QSA）</td><td><code>MHAurA</code></td><td>30,259.67</td><td>1.7518×</td><td>AscendC Gate Add + Scatter HND + QSA Sigmoid+Mul</td></tr>
+          <tr><td>Wave 23F（<code>fast17</code> 8 阶段均衡）</td><td><code>mk9O9r</code></td><td>30,955.68</td><td>1.7921×</td><td>消除 32 head 轮转 28 核尾波空等（<code>-90.96 ms/req</code>，冷轮首破 1.8×）</td></tr>
+          <tr><td><strong>Wave 30B / 31（固化终版）</strong></td><td><strong><code>oDynH5</code> / W31</strong></td><td><strong>31,153.79 / 31,100.05</strong></td><td><strong>1.8036× / 1.8004×</strong></td><td><code>25C</code> + <code>29A</code> 82 个 FP4 权重 NZ 预转 + <code>29B</code> 192B 对齐 + <code>26C</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="prose-panel">
+    <h2>3. 严格止损与淘汰记录</h2>
+    <ul>
+      <li><strong><code>Stage3 v12 (G=8)</code></strong>（<code>J0gusw / lCtXFj</code>）：早期 27.38k 系 <code>ws["mask"]</code> 硬编码 <code>g_sz=4</code> 越界导致的假加速；修复后真实热态 22,913 tok/s 慢于 <code>G=4</code> 134 ms → 淘汰。</li>
+      <li><strong><code>GDN Dv-split</code></strong>（<code>NBHmit</code>）：热态 23,327 tok/s 较基线 <code>-0.58%</code> → 淘汰。</li>
+      <li><strong><code>Wave 8A</code> 原生 <code>npu_dynamic_mx_quant</code> / <code>Wave 8B/9B</code> <code>oscar</code> 降精度</strong>：虽有提速但未过 GSM8K 逐字节一致门禁 → 永久撤回。</li>
+      <li><strong><code>Wave 14B</code> AscendC <code>MoeFinalize</code> / <code>20A</code> TGR 双输出 / <code>20C</code> GMM2+Finalize / <code>25A</code> 异步队列</strong>：端到端无净收益或存在字节差异 → 全部止损淘汰。</li>
+    </ul>
+  </section>
+</main>
+<footer><div class="foot-inner"><a href="../c4.html">← 返回 C4 首页</a><span><a href="../index.html">C8 首页</a> · 归档仓：Karryking3/Qwen_performance</span></div></footer>
+</body>
+</html>

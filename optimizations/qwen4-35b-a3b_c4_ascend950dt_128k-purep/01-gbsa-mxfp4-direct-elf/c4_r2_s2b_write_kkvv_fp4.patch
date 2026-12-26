@@ -1,0 +1,154 @@
+--- a/kimi_qsa_mxfp8_write.asc
++++ b/kimi_qsa_mxfp8_write.asc
+@@ -466,3 +466,151 @@
+     WaitFlag<HardEvent::MTE3_V>(1);
+ #endif
+ }
++
++
++// C4 (MXFP4) 8-stripe KKVV-NZ-FP4 Shadow Slab Packer (64 KB/page, SHADOW_SLAB=1).
++// Zero re-quantization: reads already-quantized packed fp4x2_e2m1_t K/V (128 B/token = 4 x 32 B)
++// from native C4 KV cache (HND or NHD). K is packed directly into stripes 0..3;
++// V performs 2x2 nibble pre-repack per token-pair (2k, 2k+1) into [k*64 + ch] (stripes 4..7,
++// exact same 128 B / 4-token block & 64 KB/page) so Stage 3 full16_mxfp4 produces V^T via
++// pure 5-stage simd_inst::vintlv<uint8_t> (zero scalar code in Stage 3!).
++extern "C" __global__ __aicore__ void qsa_mxfp4_kkvv_shadow_pack_kernel(
++    GM_ADDR kcache_gm, GM_ADDR vcache_gm,
++    GM_ADDR kkvv_slab_gm,
++    GM_ADDR slots_gm,
++    uint64_t num_tokens, uint64_t capacity,
++    uint64_t k_page_stride, uint64_t v_page_stride,
++    uint64_t kkvv_page_stride,
++    uint64_t flags)
++{
++    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
++#ifdef __DAV_VEC__
++    uint32_t bid = GetBlockIdx();
++    if (num_tokens == 0) return;
++
++    constexpr uint32_t PAGE_TOKENS = 128;
++    constexpr uint32_t TILE_TOKENS = 64;   // 64 tokens x 2 heads x 128 B = 16 KB K + 16 KB V + 16 KB V_repack
++    const bool is_hnd = (flags & 1ULL) != 0;
++    const bool slots_i64 = (flags & 2ULL) != 0;
++
++    uint32_t num_blocks = GetBlockNum() * 2;
++    uint64_t tokens_per_block = (num_tokens + num_blocks - 1) / num_blocks;
++    // Align begin/end to even token boundaries so token-pairs (2k, 2k+1) stay intact
++    tokens_per_block = (tokens_per_block + 1ULL) & ~1ULL;
++    uint64_t begin = (uint64_t)bid * tokens_per_block;
++    if (begin >= num_tokens) return;
++    uint64_t end = begin + tokens_per_block;
++    if (end > num_tokens) end = num_tokens;
++
++    // UB: 2-slot ping-pong x (16 KB K + 16 KB V + 16 KB V_repack) = 96 KB total
++    TBuf<TPosition::VECCALC> ub_buf;
++    TPipe pipe;
++    pipe.InitBuffer(ub_buf, 98304 + 1024);
++    LocalTensor<uint8_t> ub_raw = ub_buf.Get<uint8_t>();
++
++    GlobalTensor<uint8_t> g_kcache, g_vcache, g_kkvv;
++    g_kcache.SetGlobalBuffer((__gm__ uint8_t*)kcache_gm);
++    g_vcache.SetGlobalBuffer((__gm__ uint8_t*)vcache_gm);
++    g_kkvv.SetGlobalBuffer((__gm__ uint8_t*)kkvv_slab_gm);
++
++    int64_t slot_buf[TILE_TOKENS];
++    SetFlag<HardEvent::MTE3_MTE2>(0);
++    SetFlag<HardEvent::MTE3_MTE2>(1);
++
++    uint64_t num_tiles = (end - begin + TILE_TOKENS - 1) / TILE_TOKENS;
++    for (uint64_t t = 0; t < num_tiles; ++t) {
++        uint32_t slot = (uint32_t)(t & 1ULL);
++        uint64_t t0 = begin + t * TILE_TOKENS;
++        uint32_t cnt = (uint32_t)((end - t0) < TILE_TOKENS ? (end - t0) : TILE_TOKENS);
++
++        for (uint32_t i = 0; i < cnt; ++i) {
++            int64_t s = slots_i64
++                ? ((__gm__ const int64_t*)slots_gm)[t0 + i]
++                : (int64_t)((__gm__ const int32_t*)slots_gm)[t0 + i];
++            slot_buf[i] = (s >= 0 && (uint64_t)s < capacity) ? s : -1;
++        }
++
++        LocalTensor<uint8_t> t_k = ub_raw[slot * 49152];
++        LocalTensor<uint8_t> t_v = ub_raw[slot * 49152 + 16384];
++        LocalTensor<uint8_t> t_vr = ub_raw[slot * 49152 + 32768];
++
++        WaitFlag<HardEvent::MTE3_MTE2>(slot);
++        uint32_t ri = 0;
++        while (ri < cnt) {
++            if (slot_buf[ri] < 0) {
++                ++ri;
++                continue;
++            }
++            uint64_t page = (uint64_t)(slot_buf[ri] >> 7);
++            uint32_t tin0 = (uint32_t)(slot_buf[ri] & (PAGE_TOKENS - 1));
++            uint32_t len = 1;
++            while (ri + len < cnt && slot_buf[ri + len] == slot_buf[ri] + (int64_t)len &&
++                   ((uint64_t)(slot_buf[ri + len] >> 7) == page)) {
++                ++len;
++            }
++
++            uint64_t k_base = page * k_page_stride;
++            uint64_t v_base = page * v_page_stride;
++            uint64_t kkvv_base = page * kkvv_page_stride;
++
++            if (is_hnd) {
++                for (uint32_t h = 0; h < 2; ++h) {
++                    uint64_t koff = k_base + ((uint64_t)h * PAGE_TOKENS + tin0) * 128ULL;
++                    uint64_t voff = v_base + ((uint64_t)h * PAGE_TOKENS + tin0) * 128ULL;
++                    DataCopy(t_k[(h * TILE_TOKENS + ri) * 128], g_kcache[koff], len * 128);
++                    DataCopy(t_v[(h * TILE_TOKENS + ri) * 128], g_vcache[voff], len * 128);
++                }
++            } else {
++                uint64_t koff = k_base + (uint64_t)tin0 * 256ULL;
++                uint64_t voff = v_base + (uint64_t)tin0 * 256ULL;
++                DataCopy(t_k[ri * 256], g_kcache[koff], len * 256);
++                DataCopy(t_v[ri * 256], g_vcache[voff], len * 256);
++            }
++
++            SetFlag<HardEvent::MTE2_S>(slot);
++            WaitFlag<HardEvent::MTE2_S>(slot);
++
++            // 2x2 nibble pre-repack of V per token-pair (2k, 2k+1) into t_vr[h, st, k*64 + ch]
++            __ubuf__ uint8_t* vp = (__ubuf__ uint8_t*)t_v.GetPhyAddr();
++            __ubuf__ uint8_t* vrp = (__ubuf__ uint8_t*)t_vr.GetPhyAddr();
++            for (uint32_t h = 0; h < 2; ++h) {
++                for (uint32_t u = 0; u + 1 < len; u += 2) {
++                    uint32_t row0 = is_hnd ? (h * TILE_TOKENS + ri + u) : ((ri + u) * 2 + h);
++                    uint32_t row1 = is_hnd ? (h * TILE_TOKENS + ri + u + 1) : ((ri + u + 1) * 2 + h);
++                    uint32_t dst_pair = (h * TILE_TOKENS + ri + u) * 32;  // 64 B per pair per stripe
++                    for (uint32_t st = 0; st < 4; ++st) {
++                        __ubuf__ uint8_t* s0 = vp + row0 * 128 + st * 32;
++                        __ubuf__ uint8_t* s1 = vp + row1 * 128 + st * 32;
++                        __ubuf__ uint8_t* dp = vrp + st * 4096 + dst_pair;
++                        for (uint32_t b = 0; b < 32; ++b) {
++                            uint8_t a = s0[b];
++                            uint8_t c = s1[b];
++                            dp[2 * b]     = (uint8_t)((a & 0x0fu) | ((c & 0x0fu) << 4));
++                            dp[2 * b + 1] = (uint8_t)((a >> 4)    | (c & 0xf0u));
++                        }
++                    }
++                }
++            }
++
++            SetFlag<HardEvent::S_MTE3>(slot);
++            WaitFlag<HardEvent::S_MTE3>(slot);
++
++            // Pack 4 K stripes (0..3) and 4 pre-repacked V stripes (4..7) into 64 KB/page KKVV-NZ-FP4
++            DataCopyParams k_cp((uint16_t)len, 1, is_hnd ? (uint16_t)3 : (uint16_t)7, 0);
++            for (uint32_t h = 0; h < 2; ++h) {
++                uint64_t h_base = kkvv_base + (uint64_t)h * 32768ULL + (uint64_t)tin0 * 32ULL;
++                for (uint32_t st = 0; st < 4; ++st) {
++                    uint32_t k_off = (is_hnd ? (h * TILE_TOKENS + ri) : (ri * 2 + h)) * 128 + st * 32;
++                    uint32_t v_off = st * 4096 + (h * TILE_TOKENS + ri) * 32;
++                    DataCopy(g_kkvv[h_base + (uint64_t)st * 4096ULL], t_k[k_off], k_cp);
++                    DataCopy(g_kkvv[h_base + (uint64_t)(4 + st) * 4096ULL], t_vr[v_off], len * 32);
++                }
++            }
++            ri += len;
++        }
++        SetFlag<HardEvent::MTE3_MTE2>(slot);
++    }
++    WaitFlag<HardEvent::MTE3_MTE2>(0);
++    WaitFlag<HardEvent::MTE3_MTE2>(1);
++#endif
++}

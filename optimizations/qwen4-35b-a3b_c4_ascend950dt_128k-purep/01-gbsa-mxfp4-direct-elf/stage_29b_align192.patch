@@ -1,0 +1,11 @@
+--- ../wave28/stage.cpp	2026-12-24 13:53:43
++++ align.cpp	2026-12-24 14:05:36
+@@ -595,7 +595,7 @@
+         if(wave_1==0) asc_copy_gm2ub_align((__ubuf__ uint8_t*)((&(((__ubuf__ float*)buf_dyn_shmem)[50112]))), (__gm__ uint8_t*)((&(VSCALE[((((int32_t)block_idx) & 1) * 256)]))), 1, 1024, 0, 0, 0, static_cast<asc_load_l2_cache_mode>(0), 1024, 1024);
+         asc_sync_notify(PIPE_MTE2, PIPE_V, static_cast<event_t>(5));
+         asc_copy_gm2ub_align((__ubuf__ uint8_t*)((&(((__ubuf__ int64_t*)buf_dyn_shmem)[23296]))), (__gm__ uint8_t*)((&(PIECES[(((wave_1 * 19712) + ((((int32_t)block_idx) >> 1) * 1408)) + (sid * 704))]))), 1, 128*ntiles_1, 0, 0, 0, static_cast<asc_load_l2_cache_mode>(0), 5632, 5632);
+-        asc_copy_gm2ub_align((__ubuf__ uint8_t*)((&(((__ubuf__ int32_t*)buf_dyn_shmem)[50816]))), (__gm__ uint8_t*)((&(PIECE_CNT[(((wave_1 * 1232) + ((((int32_t)block_idx) >> 1) * 88)) + (sid * 44))]))), 1, 4*ntiles_1, 0, 0, 0, static_cast<asc_load_l2_cache_mode>(0), 176, 176);
++        asc_copy_gm2ub_align((__ubuf__ uint8_t*)((&(((__ubuf__ int32_t*)buf_dyn_shmem)[50816]))), (__gm__ uint8_t*)((&(PIECE_CNT[(((wave_1 * 1232) + ((((int32_t)block_idx) >> 1) * 88)) + (sid * 44))]))), 1, 4*ntiles_1, 0, 0, 0, static_cast<asc_load_l2_cache_mode>(0), 192, 192);
+         tl_meta_notify();
+         tl_meta_wait();
+         asc_copy_gm2ub_align((__ubuf__ uint8_t*)((&(((__ubuf__ bfloat16_t*)buf_dyn_shmem)[32768]))), (__gm__ uint8_t*)((&(MASK[(((wave_1 * 315392) + ((((int32_t)block_idx) >> 1) * 22528)) + (sid * 11264))]))), 2, 256*ntiles_1, 0, 0, 0, static_cast<asc_load_l2_cache_mode>(0), 11264, 11264);
