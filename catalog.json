@@ -1,42 +1,356 @@
 {
-  "version": 2,
-  "project": "Qwen4-35B-A3B · 128K Pure-P Optimization (W4A8C8 & W4A4C4)",
-  "hardware": "Ascend950DT (28 AIC / 56 AIV, 1650 MHz), CANN 9.3.0.P253",
+  "version": 3,
+  "project": "Qwen Extreme Performance Archive",
+  "archive_repo": "https://github.com/Karryking3/Qwen_performance",
+  "stats": {
+    "total_cases": 2,
+    "verified_cases": 2,
+    "total_models": 1,
+    "total_contributors": 1,
+    "total_techniques": 8,
+    "total_abandoned_records": 6,
+    "total_upstream_prs": 9,
+    "peak_raw_tps": 31100.05
+  },
   "cases": {
-    "qwen4-35b-a3b_c8_ascend950dt_128k-purep": {
-      "kv_type": "W4A8C8 (MXFP8)",
-      "page": "./index.html",
-      "achieved_raw_tok_s": 29645.3822,
-      "speedup_vs_h0": 1.802
-    },
     "qwen4-35b-a3b_c4_ascend950dt_128k-purep": {
       "kv_type": "W4A4C4 (MXFP4)",
       "page": "./c4.html",
-      "h0_c4_tok_s": 17273.5728,
-      "target_1p8x_tok_s": 31092.431,
-      "achieved_raw_tok_s": 31100.05,
-      "wave30b_peak_raw_tok_s": 31153.79,
-      "speedup_vs_h0_c4": 1.8004,
-      "slo_rr023_avg_ttft_s": 8.241,
-      "gsm8k": "5/5 (byte-identical)",
-      "niah_128k": "5/5",
-      "prefix_cache_hits": 0.0
+      "achieved_raw_tps": 31100.05,
+      "speedup_vs_baseline": 1.8004,
+      "accuracy": "GSM8K 5/5 (byte-identical) · 128K NIAH 5/5 · 1P1D PASS",
+      "prefix_cache_hits": "0.0 / 0.0"
+    },
+    "qwen4-35b-a3b_c8_ascend950dt_128k-purep": {
+      "kv_type": "W4A8C8 (MXFP8)",
+      "page": "./c8.html",
+      "achieved_raw_tps": 29645.3822,
+      "speedup_vs_baseline": 1.802,
+      "accuracy": "GSM8K 5/5 · 128K NIAH 5/5 · 1P1D PASS",
+      "prefix_cache_hits": "0.0 / 0.0"
     }
   },
-  "target": {
-    "h0_tok_s": 16451.723,
-    "b8_tok_s": 24060.3135,
-    "target_1p8x_tok_s": 29613.1014,
-    "achieved_raw_tok_s": 29645.3822,
-    "speedup_vs_h0": 1.802,
-    "gain_vs_b8_pct": 23.21,
-    "slo_rr020_avg_ttft_ms": 10276.0,
-    "gsm8k": "5/5",
-    "niah_128k": "5/5",
-    "prefix_cache_hits": 0.0
-  },
+  "cases_list": [
+    {
+      "id": "qwen4-35b-a3b_c4_ascend950dt_128k-purep",
+      "title": "Qwen4-35B-A3B · W4A4C4 (MXFP4) · 128K Pure-P Optimization",
+      "summary": "从纯净基线 H0_C4（17,273.57 tok/s，零外挂 OPP）出发，历经 31 个 Wave 迭代，融合 Union GBSA MXFP4 Direct-ELF、TGR 2-wave + QLIV2、7 个 AscendC 独立算子与 Wave 31 加载期 82 个 FP4 权重 FRACTAL_NZ 预转，固化冷启动稳态达到 31,100.05 tok/s（1.8004× H0_C4），GSM8K 5/5 逐字节一致。",
+      "status": "verified",
+      "date": "2026-12-26",
+      "authors": [
+        "Karryking3"
+      ],
+      "model": "Qwen4-35B-A3B",
+      "kv_type": "W4A4C4 (MXFP4)",
+      "hardware": "Ascend950DT (28 AIC / 56 AIV, 1650 MHz)",
+      "scenario": "128K Pure-P (1P1D)",
+      "report_page": "./c4.html",
+      "repo_path": "optimizations/qwen4-35b-a3b_c4_ascend950dt_128k-purep",
+      "environment": {
+        "cann_or_driver": "CANN 9.3.0.P253",
+        "framework": "vLLM (4cc0dd4) + vllm-ascend (bc1185b4c) + ops-transformer",
+        "base_commits": {
+          "vllm": "4cc0dd4",
+          "vllm-ascend": "bc1185b4c"
+        },
+        "profiler_disabled": true
+      },
+      "metrics": {
+        "benchmark_cmd_profile": "ais_bench 1P1D RAW, 131072->1, c=16, rr=0, --no-enable-prefix-caching",
+        "baseline_label": "H0_C4",
+        "baseline_raw_tps": 17273.5728,
+        "target_tps": 31092.431,
+        "achieved_raw_tps": 31100.05,
+        "peak_raw_tps": 31153.79,
+        "speedup_vs_baseline": 1.8004,
+        "slo_summary": "rr=0.10/0.20/0.23 avg TTFT 5.21 / 7.23 / 8.24 s (< 15 s)",
+        "accuracy": "GSM8K 5/5 (byte-identical) · 128K NIAH 5/5 · 1P1D PASS",
+        "prefix_cache_hits": "0.0 / 0.0"
+      },
+      "techniques_count": 4,
+      "milestones": [
+        {
+          "label": "H0_C4",
+          "tps": 17273.57,
+          "note": "1.000x 纯净基线"
+        },
+        {
+          "label": "TGR+W1",
+          "tps": 19994.49,
+          "note": "TGR r=256 + Wave 1"
+        },
+        {
+          "label": "W3A",
+          "tps": 22286.0,
+          "note": "Union GBSA MXFP4 接入"
+        },
+        {
+          "label": "W4B",
+          "tps": 23464.0,
+          "note": "Triton 热路径"
+        },
+        {
+          "label": "W6C",
+          "tps": 25298.0,
+          "note": "TGR 2-wave"
+        },
+        {
+          "label": "W10",
+          "tps": 27006.0,
+          "note": "QLIV2 s1BaseSize=32"
+        },
+        {
+          "label": "W12B",
+          "tps": 28815.0,
+          "note": "Conv + S3 描述符合并"
+        },
+        {
+          "label": "W20B",
+          "tps": 30011.0,
+          "note": "AscendC GDN 算子"
+        },
+        {
+          "label": "W23F",
+          "tps": 30956.0,
+          "note": "fast17 Direct"
+        },
+        {
+          "label": "W31",
+          "tps": 31100.05,
+          "note": "FRACTAL_NZ 权重预转，达标 1.8004x"
+        }
+      ],
+      "upstream_prs_count": 0
+    },
+    {
+      "id": "qwen4-35b-a3b_c8_ascend950dt_128k-purep",
+      "title": "Qwen4-35B-A3B · W4A8C8 (MXFP8) · 128K Pure-P Optimization",
+      "summary": "Ascend950DT 上基于 Direct-ELF Union GBSA C8 旁路（SHADOW_SLAB + MT=44）、ops-transformer TGR P2-S3 流水线融合与 7 个 Triton 热路径算子集群，将 128K 纯 P 官方 1P1D RAW 吞吐从 16,451.72 提升至 29,645.38 tok/s（1.8020× H0），并拆分为 9 个上游模块化 PR/MR。",
+      "status": "verified",
+      "date": "2026-12-25",
+      "authors": [
+        "Karryking3"
+      ],
+      "model": "Qwen4-35B-A3B",
+      "kv_type": "W4A8C8 (MXFP8)",
+      "hardware": "Ascend950DT (28 AIC / 56 AIV, 1650 MHz)",
+      "scenario": "128K Pure-P (1P1D)",
+      "report_page": "./c8.html",
+      "repo_path": "optimizations/qwen4-35b-a3b_c8_ascend950dt_128k-purep",
+      "environment": {
+        "cann_or_driver": "CANN 9.3.0.P253",
+        "framework": "vLLM + vllm-ascend + ops-transformer",
+        "base_commits": {
+          "vllm-ascend": "perf/q4-* (9 modular PRs)",
+          "ops-transformer": "ops-transformer_9934 MR !1"
+        },
+        "profiler_disabled": true
+      },
+      "metrics": {
+        "benchmark_cmd_profile": "ais_bench 1P1D RAW, 131072->1, c=16, rr=0, --no-enable-prefix-caching",
+        "baseline_label": "H0",
+        "baseline_raw_tps": 16451.723,
+        "reference_baseline_label": "B8 (Union GBSA C8)",
+        "reference_baseline_tps": 24060.3135,
+        "target_tps": 29613.1014,
+        "achieved_raw_tps": 29645.3822,
+        "speedup_vs_baseline": 1.802,
+        "slo_summary": "rr=0.20 avg TTFT 10.28 s (< 15 s, 16/16)",
+        "accuracy": "GSM8K 5/5 · 128K NIAH 5/5 · 1P1D PASS",
+        "prefix_cache_hits": "0.0 / 0.0"
+      },
+      "techniques_count": 4,
+      "milestones": [
+        {
+          "label": "H0 历史",
+          "tps": 16451.72,
+          "note": "1.000x 任务书起点"
+        },
+        {
+          "label": "B8 基线",
+          "tps": 24060.31,
+          "note": "原厂 Union GBSA C8"
+        },
+        {
+          "label": "ALL14",
+          "tps": 28770.13,
+          "note": "Direct-ELF + TGR + PLE/Gate"
+        },
+        {
+          "label": "ALL17",
+          "tps": 29393.72,
+          "note": "移除 profiler 残留 + Triton 集群"
+        },
+        {
+          "label": "ALL17+M4",
+          "tps": 29519.02,
+          "note": "GDN M4 (+125.3 tok/s)"
+        },
+        {
+          "label": "ALL18",
+          "tps": 29586.0,
+          "note": "QSA POOL8 剥离 PACK16"
+        },
+        {
+          "label": "ALL19_DENSE",
+          "tps": 29645.38,
+          "note": "Q4_SPLIT_DENSE=1 达标 1.8020x"
+        }
+      ],
+      "upstream_prs_count": 9
+    }
+  ],
+  "techniques": [
+    {
+      "case_id": "qwen4-35b-a3b_c4_ascend950dt_128k-purep",
+      "model": "Qwen4-35B-A3B",
+      "kv_type": "W4A4C4 (MXFP4)",
+      "hardware": "Ascend950DT (28 AIC / 56 AIV, 1650 MHz)",
+      "name": "Union GBSA MXFP4 Direct-ELF (v11c + 12B 描述符合并 + 29B 192B 对齐)",
+      "category": "kernel",
+      "gain": "核心注意力大幅压缩",
+      "path": "optimizations/qwen4-35b-a3b_c4_ascend950dt_128k-purep/01-gbsa-mxfp4-direct-elf",
+      "summary": "2304=18x128 分页的 A4C4 Direct-ELF 三核链路，叠加 12B 描述符合并与 29B 192B 内存对齐优化。",
+      "report_page": "./c4.html"
+    },
+    {
+      "case_id": "qwen4-35b-a3b_c4_ascend950dt_128k-purep",
+      "model": "Qwen4-35B-A3B",
+      "kv_type": "W4A4C4 (MXFP4)",
+      "hardware": "Ascend950DT (28 AIC / 56 AIV, 1650 MHz)",
+      "name": "TGR (r=256 修复 + P2-S3 + 2-wave v2) & QLIV2 (s1BaseSize=32)",
+      "category": "ops",
+      "gain": "单卡关键路径显著提速",
+      "path": "optimizations/qwen4-35b-a3b_c4_ascend950dt_128k-purep/02-ops-transformer-tgr-qliv2",
+      "summary": "修复 r=256 边界并升级 2-wave v2 调度，QLIV2 调整 s1BaseSize=32。",
+      "report_page": "./c4.html"
+    },
+    {
+      "case_id": "qwen4-35b-a3b_c4_ascend950dt_128k-purep",
+      "model": "Qwen4-35B-A3B",
+      "kv_type": "W4A4C4 (MXFP4)",
+      "hardware": "Ascend950DT (28 AIC / 56 AIV, 1650 MHz)",
+      "name": "AscendC 独立算子群 (11H / 12A / 17C / 20B / 21V / 22Q / 23F)",
+      "category": "ascendc",
+      "gain": "W12B -> W23F 累计 +2,141 tok/s",
+      "path": "optimizations/qwen4-35b-a3b_c4_ascend950dt_128k-purep/03-ascendc-gdn-moe-kernels",
+      "summary": "覆盖 Conv1d、Strided Conv、MoE Route Quant、Gate Add、QSA Sigmoid Mul 与 fast17 Direct 算子。",
+      "report_page": "./c4.html"
+    },
+    {
+      "case_id": "qwen4-35b-a3b_c4_ascend950dt_128k-purep",
+      "model": "Qwen4-35B-A3B",
+      "kv_type": "W4A4C4 (MXFP4)",
+      "hardware": "Ascend950DT (28 AIC / 56 AIV, 1650 MHz)",
+      "name": "Wave 31 加载期 82 个 FP4 权重 FRACTAL_NZ 预转 (29A)",
+      "category": "memory",
+      "gain": "-11.11 ms/req",
+      "path": "optimizations/qwen4-35b-a3b_c4_ascend950dt_128k-purep/04-wave31-release",
+      "summary": "将 82 个 FP4 GMM 权重格式转换前移至模型加载期，消除推理期在线重排开销。",
+      "report_page": "./c4.html"
+    },
+    {
+      "case_id": "qwen4-35b-a3b_c8_ascend950dt_128k-purep",
+      "model": "Qwen4-35B-A3B",
+      "kv_type": "W4A8C8 (MXFP8)",
+      "hardware": "Ascend950DT (28 AIC / 56 AIV, 1650 MHz)",
+      "name": "Direct-ELF Union GBSA C8 + SHADOW_SLAB + MT=44",
+      "category": "kernel",
+      "gain": "-150+ ms/req",
+      "path": "optimizations/qwen4-35b-a3b_c8_ascend950dt_128k-purep/01-gbsa-direct-elf-c8",
+      "summary": "Stage 1/2/4 Direct-ELF 旁路调度，SHADOW_SLAB=1 压平奇数层 Bank 冲突（-100.18 ms/req），MT=44 零截断与 5 项运行时守卫。",
+      "report_page": "./c8.html"
+    },
+    {
+      "case_id": "qwen4-35b-a3b_c8_ascend950dt_128k-purep",
+      "model": "Qwen4-35B-A3B",
+      "kv_type": "W4A8C8 (MXFP8)",
+      "hardware": "Ascend950DT (28 AIC / 56 AIV, 1650 MHz)",
+      "name": "TGR (text_gated_residual) P2-S3 Pipelined 融合",
+      "category": "ops",
+      "gain": "ops-transformer 核心热路径加速",
+      "path": "optimizations/qwen4-35b-a3b_c8_ascend950dt_128k-purep/02-ops-transformer-tgr-p2s3",
+      "summary": "mtask=64 核间均衡、barrier/unitflag 同步精简与 v0_combine 流水线融合。",
+      "report_page": "./c8.html"
+    },
+    {
+      "case_id": "qwen4-35b-a3b_c8_ascend950dt_128k-purep",
+      "model": "Qwen4-35B-A3B",
+      "kv_type": "W4A8C8 (MXFP8)",
+      "hardware": "Ascend950DT (28 AIC / 56 AIV, 1650 MHz)",
+      "name": "split_qkv_rmsnorm_mrope 56 核常驻连续读",
+      "category": "triton",
+      "gain": "-11.54 ms/req",
+      "path": "optimizations/qwen4-35b-a3b_c8_ascend950dt_128k-purep/03-triton-split-qkv-dense",
+      "summary": "运行时 N + 权重复用 + 单次 8192 元素 BF16 连续读（num_warps=2），198.34 -> 132.77 us/call，逐位 0 误差。",
+      "report_page": "./c8.html"
+    },
+    {
+      "case_id": "qwen4-35b-a3b_c8_ascend950dt_128k-purep",
+      "model": "Qwen4-35B-A3B",
+      "kv_type": "W4A8C8 (MXFP8)",
+      "hardware": "Ascend950DT (28 AIC / 56 AIV, 1650 MHz)",
+      "name": "GDN / QSA / Indexer / PLE / MoE Gate / Z2D 热路径集群",
+      "category": "triton",
+      "gain": "-60+ ms/req",
+      "path": "optimizations/qwen4-35b-a3b_c8_ascend950dt_128k-purep/04-triton-hotpath-cluster",
+      "summary": "GDN 全行覆写免清零 + M4、QSA POOL8 向量化、Indexer/PLE/MoE Gate 4 行分块与 Z2D 两行合并。",
+      "report_page": "./c8.html"
+    }
+  ],
+  "graveyard": [
+    {
+      "case_id": "qwen4-35b-a3b_c4_ascend950dt_128k-purep",
+      "model": "Qwen4-35B-A3B",
+      "kv_type": "W4A4C4 (MXFP4)",
+      "name": "v7 早期功能冒烟数据直接外推",
+      "impact": "不可作为真实数值路径性能依据",
+      "reason": "v7 尚未接入完整标量 V 转置与动态 K/P scale，须以 v8/v9 同输入 FP32 对照（min_cos>=0.990）后的实测为准。"
+    },
+    {
+      "case_id": "qwen4-35b-a3b_c8_ascend950dt_128k-purep",
+      "model": "Qwen4-35B-A3B",
+      "kv_type": "W4A8C8 (MXFP8)",
+      "name": "DUAL_WRITE=1, SHADOW_SLAB=0",
+      "impact": "26.5-26.8k tok/s（回退 ~3k tok/s）",
+      "reason": "奇数层 HBM/L2 Bank 冲突回归；锁定 SHADOW_SLAB=1。"
+    },
+    {
+      "case_id": "qwen4-35b-a3b_c8_ascend950dt_128k-purep",
+      "model": "Qwen4-35B-A3B",
+      "kv_type": "W4A8C8 (MXFP8)",
+      "name": "v8e_noksg 三级 PIPE_S 合并",
+      "impact": "-87.4 tok/s (29,490.39)",
+      "reason": "稀疏组分支开销超过 DMA 收益；保留 v8d_noksg。"
+    },
+    {
+      "case_id": "qwen4-35b-a3b_c8_ascend950dt_128k-purep",
+      "model": "Qwen4-35B-A3B",
+      "kv_type": "W4A8C8 (MXFP8)",
+      "name": "mt44_dks_v2_chunk11_f16",
+      "impact": "-179.93 tok/s 且 NIAH 退化为 4/5",
+      "reason": "固定 16 次循环并延后 tl_meta_wait() 导致性能与精度双降。"
+    },
+    {
+      "case_id": "qwen4-35b-a3b_c8_ascend950dt_128k-purep",
+      "model": "Qwen4-35B-A3B",
+      "kv_type": "W4A8C8 (MXFP8)",
+      "name": "Q4_SPLIT_DIRECT=1 (ALL20)",
+      "impact": "回落至 28.15-28.57k tok/s",
+      "reason": "缺少权重复用；替换为 56 核常驻 Q4_SPLIT_DENSE=1。"
+    },
+    {
+      "case_id": "qwen4-35b-a3b_c8_ascend950dt_128k-purep",
+      "model": "Qwen4-35B-A3B",
+      "kv_type": "W4A8C8 (MXFP8)",
+      "name": "--profiler-config 残留",
+      "impact": "持续损失 1.8k-2.4k tok/s",
+      "reason": "/stop_profile 告警后仍留存常驻开销，正式计分脚本必须完全移除该参数。"
+    }
+  ],
   "prs": [
     {
+      "case_id": "qwen4-35b-a3b_c8_ascend950dt_128k-purep",
       "repo": "vllm-project/vllm-ascend",
       "number": 27853,
       "draft": true,
@@ -46,6 +360,7 @@
       "url": "https://github.com/vllm-project/vllm-ascend/pull/27853"
     },
     {
+      "case_id": "qwen4-35b-a3b_c8_ascend950dt_128k-purep",
       "repo": "Erkong/ops-transformer_9934",
       "number": 1,
       "draft": false,
@@ -55,6 +370,7 @@
       "url": "https://gitcode.com/Erkong/ops-transformer_9934/merge_requests/1"
     },
     {
+      "case_id": "qwen4-35b-a3b_c8_ascend950dt_128k-purep",
       "repo": "vllm-project/vllm-ascend",
       "number": 27844,
       "draft": true,
@@ -64,6 +380,7 @@
       "url": "https://github.com/vllm-project/vllm-ascend/pull/27844"
     },
     {
+      "case_id": "qwen4-35b-a3b_c8_ascend950dt_128k-purep",
       "repo": "vllm-project/vllm-ascend",
       "number": 27845,
       "draft": true,
@@ -73,6 +390,7 @@
       "url": "https://github.com/vllm-project/vllm-ascend/pull/27845"
     },
     {
+      "case_id": "qwen4-35b-a3b_c8_ascend950dt_128k-purep",
       "repo": "vllm-project/vllm-ascend",
       "number": 27846,
       "draft": true,
@@ -82,6 +400,7 @@
       "url": "https://github.com/vllm-project/vllm-ascend/pull/27846"
     },
     {
+      "case_id": "qwen4-35b-a3b_c8_ascend950dt_128k-purep",
       "repo": "vllm-project/vllm-ascend",
       "number": 27847,
       "draft": true,
@@ -91,6 +410,7 @@
       "url": "https://github.com/vllm-project/vllm-ascend/pull/27847"
     },
     {
+      "case_id": "qwen4-35b-a3b_c8_ascend950dt_128k-purep",
       "repo": "vllm-project/vllm-ascend",
       "number": 27850,
       "draft": true,
@@ -100,6 +420,7 @@
       "url": "https://github.com/vllm-project/vllm-ascend/pull/27850"
     },
     {
+      "case_id": "qwen4-35b-a3b_c8_ascend950dt_128k-purep",
       "repo": "vllm-project/vllm-ascend",
       "number": 27851,
       "draft": true,
@@ -109,6 +430,7 @@
       "url": "https://github.com/vllm-project/vllm-ascend/pull/27851"
     },
     {
+      "case_id": "qwen4-35b-a3b_c8_ascend950dt_128k-purep",
       "repo": "vllm-project/vllm-ascend",
       "number": 27852,
       "draft": true,
@@ -117,6 +439,5 @@
       "title": "RMSNorm + Sigmoid Gate 两行合并 (Q4_Z_PAIR=1, -5.01 ms)",
       "url": "https://github.com/vllm-project/vllm-ascend/pull/27852"
     }
-  ],
-  "archive_repo": "https://github.com/Karryking3/Qwen_performance"
+  ]
 }

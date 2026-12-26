@@ -1,0 +1,150 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://karryking3.github.io/Qwen_performance/schema/case.schema.json",
+  "title": "Qwen Performance Case Manifest",
+  "description": "团队极限性能归档 Case 的标准元数据契约（每个 optimizations/<model>_<kvtype>_<device>_<casename>/ 目录下必须包含一个 manifest.json）。",
+  "type": "object",
+  "required": [
+    "id",
+    "title",
+    "status",
+    "date",
+    "authors",
+    "model",
+    "kv_type",
+    "hardware",
+    "scenario",
+    "environment",
+    "metrics",
+    "techniques"
+  ],
+  "properties": {
+    "$schema": { "type": "string" },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9-]+_[a-z0-9-]+_[a-z0-9-]+_[a-z0-9-]+$",
+      "description": "必须与所在目录名一致：modelname_kvtype_devicetype_casename"
+    },
+    "title": { "type": "string", "minLength": 4 },
+    "summary": { "type": "string" },
+    "status": {
+      "type": "string",
+      "enum": ["verified", "in_progress", "archived", "experimental"]
+    },
+    "date": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+    },
+    "authors": {
+      "type": "array",
+      "items": { "type": "string" },
+      "minItems": 1
+    },
+    "model": { "type": "string" },
+    "kv_type": { "type": "string" },
+    "hardware": { "type": "string" },
+    "scenario": { "type": "string" },
+    "report_page": { "type": "string" },
+    "environment": {
+      "type": "object",
+      "required": ["cann_or_driver", "framework", "profiler_disabled"],
+      "properties": {
+        "cann_or_driver": { "type": "string" },
+        "framework": { "type": "string" },
+        "base_commits": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "profiler_disabled": { "type": "boolean" }
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "required": [
+        "benchmark_cmd_profile",
+        "baseline_label",
+        "baseline_raw_tps",
+        "achieved_raw_tps",
+        "speedup_vs_baseline",
+        "accuracy",
+        "prefix_cache_hits"
+      ],
+      "properties": {
+        "benchmark_cmd_profile": { "type": "string" },
+        "baseline_label": { "type": "string" },
+        "baseline_raw_tps": { "type": "number", "exclusiveMinimum": 0 },
+        "reference_baseline_label": { "type": "string" },
+        "reference_baseline_tps": { "type": "number" },
+        "target_tps": { "type": "number" },
+        "achieved_raw_tps": { "type": "number", "exclusiveMinimum": 0 },
+        "peak_raw_tps": { "type": "number" },
+        "speedup_vs_baseline": { "type": "number", "exclusiveMinimum": 0 },
+        "slo_summary": { "type": "string" },
+        "accuracy": { "type": "string" },
+        "prefix_cache_hits": { "type": "string" }
+      }
+    },
+    "techniques": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["name", "category", "summary"],
+        "properties": {
+          "name": { "type": "string" },
+          "category": {
+            "type": "string",
+            "enum": ["kernel", "triton", "ascendc", "ops", "runtime", "quantization", "memory"]
+          },
+          "gain": { "type": "string" },
+          "path": { "type": "string" },
+          "summary": { "type": "string" }
+        }
+      }
+    },
+    "milestones": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["label", "tps"],
+        "properties": {
+          "label": { "type": "string" },
+          "tps": { "type": "number" },
+          "note": { "type": "string" }
+        }
+      }
+    },
+    "abandoned_attempts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "reason"],
+        "properties": {
+          "name": { "type": "string" },
+          "impact": { "type": "string" },
+          "reason": { "type": "string" }
+        }
+      }
+    },
+    "upstream_prs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["repo", "title", "url"],
+        "properties": {
+          "repo": { "type": "string" },
+          "number": { "type": "integer" },
+          "draft": { "type": "boolean" },
+          "category": { "type": "string" },
+          "branch": { "type": "string" },
+          "title": { "type": "string" },
+          "url": { "type": "string", "format": "uri" }
+        }
+      }
+    },
+    "artifacts_sha256": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    }
+  }
+}

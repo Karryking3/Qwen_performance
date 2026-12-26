@@ -1,0 +1,56 @@
+{
+  "$schema": "../../schema/case.schema.json",
+  "id": "modelname_kvtype_devicetype_casename",
+  "title": "ModelName · Scenario Extreme Performance Optimization",
+  "summary": "一句话概括本 Case 的核心瓶颈、关键手段与最终收益。",
+  "status": "in_progress",
+  "date": "2026-12-26",
+  "authors": ["your-github-handle"],
+  "model": "QwenX-XXB",
+  "kv_type": "W4A8C8 / BF16",
+  "hardware": "Ascend950DT",
+  "scenario": "128K Pure-P / Decode / 1P1D",
+  "report_page": "",
+  "environment": {
+    "cann_or_driver": "CANN 9.x",
+    "framework": "vLLM + vllm-ascend",
+    "base_commits": {
+      "vllm": "<commit-sha>",
+      "vllm-ascend": "<commit-sha>"
+    },
+    "profiler_disabled": true
+  },
+  "metrics": {
+    "benchmark_cmd_profile": "131072->1, c=16, rr=0, --no-enable-prefix-caching",
+    "baseline_label": "H0",
+    "baseline_raw_tps": 10000.0,
+    "target_tps": 15000.0,
+    "achieved_raw_tps": 15500.0,
+    "speedup_vs_baseline": 1.55,
+    "slo_summary": "rr=0.20 avg TTFT < 15s",
+    "accuracy": "GSM8K 5/5 · NIAH 5/5",
+    "prefix_cache_hits": "0.0 / 0.0"
+  },
+  "techniques": [
+    {
+      "name": "示例优化项（如：融合算子 / Triton 分块）",
+      "category": "triton",
+      "gain": "-10.0 ms/req",
+      "path": "01-example-module/",
+      "summary": "简要说明改动原理与收益来源。"
+    }
+  ],
+  "milestones": [
+    { "label": "Baseline", "tps": 10000.0, "note": "纯净基线" },
+    { "label": "Final", "tps": 15500.0, "note": "终版验收" }
+  ],
+  "abandoned_attempts": [
+    {
+      "name": "示例淘汰方案",
+      "impact": "-200 tok/s 或精度退化",
+      "reason": "记录根因，避免团队后续重复踩坑。"
+    }
+  ],
+  "upstream_prs": [],
+  "artifacts_sha256": {}
+}

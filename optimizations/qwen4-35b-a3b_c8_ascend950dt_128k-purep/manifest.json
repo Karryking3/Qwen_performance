@@ -1,0 +1,191 @@
+{
+  "$schema": "../../schema/case.schema.json",
+  "id": "qwen4-35b-a3b_c8_ascend950dt_128k-purep",
+  "title": "Qwen4-35B-A3B · W4A8C8 (MXFP8) · 128K Pure-P Optimization",
+  "summary": "Ascend950DT 上基于 Direct-ELF Union GBSA C8 旁路（SHADOW_SLAB + MT=44）、ops-transformer TGR P2-S3 流水线融合与 7 个 Triton 热路径算子集群，将 128K 纯 P 官方 1P1D RAW 吞吐从 16,451.72 提升至 29,645.38 tok/s（1.8020× H0），并拆分为 9 个上游模块化 PR/MR。",
+  "status": "verified",
+  "date": "2026-12-25",
+  "authors": ["Karryking3"],
+  "model": "Qwen4-35B-A3B",
+  "kv_type": "W4A8C8 (MXFP8)",
+  "hardware": "Ascend950DT (28 AIC / 56 AIV, 1650 MHz)",
+  "scenario": "128K Pure-P (1P1D)",
+  "report_page": "./c8.html",
+  "environment": {
+    "cann_or_driver": "CANN 9.3.0.P253",
+    "framework": "vLLM + vllm-ascend + ops-transformer",
+    "base_commits": {
+      "vllm-ascend": "perf/q4-* (9 modular PRs)",
+      "ops-transformer": "ops-transformer_9934 MR !1"
+    },
+    "profiler_disabled": true
+  },
+  "metrics": {
+    "benchmark_cmd_profile": "ais_bench 1P1D RAW, 131072->1, c=16, rr=0, --no-enable-prefix-caching",
+    "baseline_label": "H0",
+    "baseline_raw_tps": 16451.723,
+    "reference_baseline_label": "B8 (Union GBSA C8)",
+    "reference_baseline_tps": 24060.3135,
+    "target_tps": 29613.1014,
+    "achieved_raw_tps": 29645.3822,
+    "speedup_vs_baseline": 1.802,
+    "slo_summary": "rr=0.20 avg TTFT 10.28 s (< 15 s, 16/16)",
+    "accuracy": "GSM8K 5/5 · 128K NIAH 5/5 · 1P1D PASS",
+    "prefix_cache_hits": "0.0 / 0.0"
+  },
+  "techniques": [
+    {
+      "name": "Direct-ELF Union GBSA C8 + SHADOW_SLAB + MT=44",
+      "category": "kernel",
+      "gain": "-150+ ms/req",
+      "path": "01-gbsa-direct-elf-c8/",
+      "summary": "Stage 1/2/4 Direct-ELF 旁路调度，SHADOW_SLAB=1 压平奇数层 Bank 冲突（-100.18 ms/req），MT=44 零截断与 5 项运行时守卫。"
+    },
+    {
+      "name": "TGR (text_gated_residual) P2-S3 Pipelined 融合",
+      "category": "ops",
+      "gain": "ops-transformer 核心热路径加速",
+      "path": "02-ops-transformer-tgr-p2s3/",
+      "summary": "mtask=64 核间均衡、barrier/unitflag 同步精简与 v0_combine 流水线融合。"
+    },
+    {
+      "name": "split_qkv_rmsnorm_mrope 56 核常驻连续读",
+      "category": "triton",
+      "gain": "-11.54 ms/req",
+      "path": "03-triton-split-qkv-dense/",
+      "summary": "运行时 N + 权重复用 + 单次 8192 元素 BF16 连续读（num_warps=2），198.34 -> 132.77 us/call，逐位 0 误差。"
+    },
+    {
+      "name": "GDN / QSA / Indexer / PLE / MoE Gate / Z2D 热路径集群",
+      "category": "triton",
+      "gain": "-60+ ms/req",
+      "path": "04-triton-hotpath-cluster/",
+      "summary": "GDN 全行覆写免清零 + M4、QSA POOL8 向量化、Indexer/PLE/MoE Gate 4 行分块与 Z2D 两行合并。"
+    }
+  ],
+  "milestones": [
+    { "label": "H0 历史", "tps": 16451.72, "note": "1.000x 任务书起点" },
+    { "label": "B8 基线", "tps": 24060.31, "note": "原厂 Union GBSA C8" },
+    { "label": "ALL14", "tps": 28770.13, "note": "Direct-ELF + TGR + PLE/Gate" },
+    { "label": "ALL17", "tps": 29393.72, "note": "移除 profiler 残留 + Triton 集群" },
+    { "label": "ALL17+M4", "tps": 29519.02, "note": "GDN M4 (+125.3 tok/s)" },
+    { "label": "ALL18", "tps": 29586.0, "note": "QSA POOL8 剥离 PACK16" },
+    { "label": "ALL19_DENSE", "tps": 29645.38, "note": "Q4_SPLIT_DENSE=1 达标 1.8020x" }
+  ],
+  "abandoned_attempts": [
+    {
+      "name": "DUAL_WRITE=1, SHADOW_SLAB=0",
+      "impact": "26.5-26.8k tok/s（回退 ~3k tok/s）",
+      "reason": "奇数层 HBM/L2 Bank 冲突回归；锁定 SHADOW_SLAB=1。"
+    },
+    {
+      "name": "v8e_noksg 三级 PIPE_S 合并",
+      "impact": "-87.4 tok/s (29,490.39)",
+      "reason": "稀疏组分支开销超过 DMA 收益；保留 v8d_noksg。"
+    },
+    {
+      "name": "mt44_dks_v2_chunk11_f16",
+      "impact": "-179.93 tok/s 且 NIAH 退化为 4/5",
+      "reason": "固定 16 次循环并延后 tl_meta_wait() 导致性能与精度双降。"
+    },
+    {
+      "name": "Q4_SPLIT_DIRECT=1 (ALL20)",
+      "impact": "回落至 28.15-28.57k tok/s",
+      "reason": "缺少权重复用；替换为 56 核常驻 Q4_SPLIT_DENSE=1。"
+    },
+    {
+      "name": "--profiler-config 残留",
+      "impact": "持续损失 1.8k-2.4k tok/s",
+      "reason": "/stop_profile 告警后仍留存常驻开销，正式计分脚本必须完全移除该参数。"
+    }
+  ],
+  "upstream_prs": [
+    {
+      "repo": "vllm-project/vllm-ascend",
+      "number": 27853,
+      "draft": true,
+      "branch": "perf/q4-gbsa-direct-elf-c8",
+      "category": "kernel",
+      "title": "Direct-ELF Union GBSA C8 (MXFP8) bypass with SHADOW_SLAB and MT=44",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/27853"
+    },
+    {
+      "repo": "Erkong/ops-transformer_9934",
+      "number": 1,
+      "draft": false,
+      "branch": "perf/q4-tgr-p2s3-pipelined",
+      "category": "ops",
+      "title": "TGR (text_gated_residual) P2-S3 pipelined fusion",
+      "url": "https://gitcode.com/Erkong/ops-transformer_9934/merge_requests/1"
+    },
+    {
+      "repo": "vllm-project/vllm-ascend",
+      "number": 27844,
+      "draft": true,
+      "branch": "perf/q4-split-qkv-dense",
+      "category": "triton",
+      "title": "split_qkv_rmsnorm_mrope 56 核常驻连续读 (Q4_SPLIT_DENSE=1, -11.54 ms/req)",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/27844"
+    },
+    {
+      "repo": "vllm-project/vllm-ascend",
+      "number": 27845,
+      "draft": true,
+      "branch": "perf/q4-gdn-prepare-overwrite",
+      "category": "triton",
+      "title": "fused_gdn_prepare 多行分块与全行覆写免清零 (Q4_GDN_OVERWRITE / M4)",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/27845"
+    },
+    {
+      "repo": "vllm-project/vllm-ascend",
+      "number": 27846,
+      "draft": true,
+      "branch": "perf/q4-qsa-pool8-pack8",
+      "category": "triton",
+      "title": "QSA 历史压缩向量化与索引打包 (Q4_POOL8 / Q4_PACK8)",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/27846"
+    },
+    {
+      "repo": "vllm-project/vllm-ascend",
+      "number": 27847,
+      "draft": true,
+      "branch": "perf/q4-indexer-rope-rows4",
+      "category": "triton",
+      "title": "Indexer RMSNorm mRoPE 4 行分块 (Q4_INDEX_ROWS=4, -19.26 ms)",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/27847"
+    },
+    {
+      "repo": "vllm-project/vllm-ascend",
+      "number": 27850,
+      "draft": true,
+      "branch": "perf/q4-ple-lookup-rows4",
+      "category": "triton",
+      "title": "PLE 量化查表 4 行分块 (Q4_LOOKUP_ROWS=4, -10.74 ms)",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/27850"
+    },
+    {
+      "repo": "vllm-project/vllm-ascend",
+      "number": 27851,
+      "draft": true,
+      "branch": "perf/q4-moe-gate-rows4",
+      "category": "triton",
+      "title": "MoE Gate Add 4 行分块 (Q4_GATE_ROWS=4, -7.17 ms)",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/27851"
+    },
+    {
+      "repo": "vllm-project/vllm-ascend",
+      "number": 27852,
+      "draft": true,
+      "branch": "perf/q4-z2d-pair",
+      "category": "triton",
+      "title": "RMSNorm + Sigmoid Gate 两行合并 (Q4_Z_PAIR=1, -5.01 ms)",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/27852"
+    }
+  ],
+  "artifacts_sha256": {
+    "mt44_dks_v2_chunk11.elf": "e4513ed42354bf0aa4b7b2cff21d6deec8e9fe31de14b81c25ba36f13c2cbfb1",
+    "gbsa_union_meta_kkvv_v8d_noksg.elf": "749e58022d11cb2eb462d98cc0b587df19b274e1f898117f652bc79afdc18e44",
+    "qsa_mxfp8_kv_write_kkvv_nz.elf": "8d696f587d75da2e7375ca2bc8a2cb9f680280271063aee88fe5fe2326569052",
+    "elf_launch_tq.so": "dbaab86d65270f2820bf8a237453df8484f4c0815dcd22fd4593d0c0d4b3c651"
+  }
+}

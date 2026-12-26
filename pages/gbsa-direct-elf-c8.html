@@ -11,7 +11,7 @@
 <body>
 <main>
   <header>
-    <div class="eyebrow"><a href="../index.html">← 返回首页</a> · DIRECT-ELF KERNEL CHAIN</div>
+    <div class="eyebrow"><a href="../index.html">← 团队总览</a> · <a href="../c8.html">C8 报告站</a> · DIRECT-ELF KERNEL CHAIN</div>
     <h1>Direct-ELF <span>Union GBSA C8</span> 核链</h1>
     <p class="lead">P 侧主加速路径跑的是 <strong>Union GBSA C8（MXFP8 / <code>float8_e4m3fn</code>）</strong>。本方案在不修改 <code>ops-transformer</code> 主线的前提下，通过独立 ELF 旁路替换 Stage 1 / 2 / 4，混批或超长输入自动回退原厂 Union GBSA C8。</p>
     <nav class="top-nav">
@@ -56,6 +56,6 @@
     <p>混批（MTP verify + prefill，<code>B &gt; 1, seq_len &gt; 131072</code>）曾触发 <code>META_TABLE_BYTES=131072</code> UB 越界（errcode 341）。通过核内 <code>if (logical &gt; 32768) logical = 32768;</code> 与框架侧 <code>seq_lens.shape[0] != 1 or max_sl &gt; 131072</code> 自动回退原厂 Union GBSA C8，<code>c=16</code> 稳定 16/16 零失败。</p>
   </section>
 </main>
-<footer><div class="foot-inner"><a href="../index.html">← 返回首页</a><a href="./triton-and-tgr.html">下一篇：Triton &amp; TGR →</a></div></footer>
+<footer><div class="foot-inner"><a href="../c8.html">← 返回 C8 报告站</a><a href="./triton-and-tgr.html">下一篇：Triton &amp; TGR →</a></div></footer>
 </body>
 </html>

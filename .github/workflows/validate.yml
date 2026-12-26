@@ -1,0 +1,25 @@
+name: Archive Validation & Public Safety Gate
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run public sanitization & file size gate
+        run: python3 tools/sanitize_check.py
+
+      - name: Validate case manifests and verify catalog.json
+        run: python3 tools/build_catalog.py --check

@@ -1,0 +1,31 @@
+name: "🚀 登记新极限性能 Case"
+description: "在开始或归档一个新的极限性能优化战役前，登记目标、基线与负责人。"
+title: "[Case] <modelname>_<kvtype>_<devicetype>_<casename>"
+labels: ["archive-case"]
+body:
+  - type: input
+    id: case_id
+    attributes:
+      label: "Case ID（四段式命名）"
+      placeholder: "例如：qwen4-35b-a3b_c4_ascend950dt_128k-purep"
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: "硬件与软件栈版本"
+      placeholder: "例如：Ascend950DT, CANN 9.3.0.P253, vLLM xxx, vllm-ascend xxx"
+    validations:
+      required: true
+  - type: textarea
+    id: baseline_target
+    attributes:
+      label: "基线成绩与目标"
+      placeholder: "基线 RAW tok/s、目标吞吐/SLO、精度门禁要求..."
+    validations:
+      required: true
+  - type: textarea
+    id: plan
+    attributes:
+      label: "拟采用的优化方向"
+      placeholder: "如 Direct-ELF / Triton / AscendC / ops-transformer / 权重预转..."

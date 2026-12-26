@@ -4,347 +4,257 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <title>Qwen4-35B-A3B · 128K 纯P性能优化与模块化 PR 索引</title>
+  <title>Qwen Extreme Performance Archive · 团队极限性能实践与数据归档站</title>
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
   <meta name="theme-color" content="#167567">
-  <meta name="description" content="Ascend950DT 上 Qwen4-35B-A3B (W4A8C8 · MXFP8) 128K 纯 P 优化关键进展、8 个 vllm-ascend Draft PR 与 ops-transformer GitCode PR 索引。">
+  <meta name="description" content="团队级 Qwen 系列大模型推理极限性能实践、实测数据、算子优化武器库与负向实验避坑归档平台。">
   <link rel="stylesheet" href="./assets/style.css">
+  <style>
+    .tab-bar { display: flex; gap: 10px; flex-wrap: wrap; margin: 22px 0 16px; }
+    .tab-bar button {
+      appearance: none; border: 1px solid var(--line); background: var(--paper); color: var(--ink);
+      padding: 8px 16px; border-radius: 999px; font: 600 14px/1.2 inherit; cursor: pointer;
+    }
+    .tab-bar button[aria-pressed="true"] {
+      background: var(--accent); color: #fff; border-color: var(--accent);
+    }
+    .case-grid { display: grid; gap: 16px; margin-top: 14px; }
+    .case-metrics {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 10px; margin: 14px 0; padding: 12px 14px; border-radius: 10px;
+      background: var(--code-bg); font-size: 13px;
+    }
+    .case-metrics .m-label { color: var(--muted); font-size: 11px; }
+    .case-metrics .m-val { font: 700 15px/1.3 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .status-pill {
+      display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600;
+      background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent);
+    }
+    .graveyard-card { border-left: 3px solid var(--ops); }
+    .empty-state {
+      padding: 32px; text-align: center; color: var(--muted);
+      background: var(--paper); border: 1px dashed var(--line); border-radius: 12px;
+    }
+  </style>
 </head>
 <body>
 <main>
   <header>
-    <div class="eyebrow">QWEN4-35B-A3B · W4A8C8 (MXFP8) · 128K PURE-P OPTIMIZATION</div>
-    <h1>量化每毫秒，<span>突破 1.8× RAW。</span></h1>
-    <p class="lead">记录 Ascend950DT（CANN 9.3.0.P253）上 Qwen4-35B-A3B 128K 纯 P 优化的完整演进。所有优化已基于真实 <code>vllm-ascend</code> 与 <code>ops-transformer</code> 源码<strong>逐模块拆分提交 9 个独立 PR</strong>（8 个上游 <code>vllm-project/vllm-ascend</code> Draft PR + 1 个 GitCode <code>ops-transformer_9934</code> MR）。</p>
+    <div class="eyebrow">TEAM ARCHIVE · EXTREME LLM INFERENCE PERFORMANCE · PUBLIC KNOWLEDGE HUB</div>
+    <h1>Qwen 极限性能<span>团队档案馆。</span></h1>
+    <p class="lead">汇总团队成员在 Ascend / GPU 等硬件上的大模型推理极限性能实践、可复现补丁、严格口径实测数据、跨模型算子武器库与淘汰实验避坑记录。由 <code>optimizations/*/manifest.json</code> 自动驱动生成。</p>
     <nav class="top-nav">
-      <a href="./c4.html"><strong>C4 (MXFP4) 报告站 →</strong></a>
-      <a href="https://github.com/Karryking3/Qwen_performance" target="_blank" rel="noopener">归档仓库 ↗</a>
-      <a href="https://github.com/vllm-project/vllm-ascend/pulls/Karryking3" target="_blank" rel="noopener">vllm-ascend PRs ↗</a>
-      <a href="https://gitcode.com/Erkong/ops-transformer_9934/merge_requests/1" target="_blank" rel="noopener">ops-transformer MR ↗</a>
-      <a href="./pages/overview.html">端到端总览 →</a>
-      <a href="./pages/gbsa-direct-elf-c8.html">Direct-ELF C8 →</a>
-      <a href="./pages/triton-and-tgr.html">Triton &amp; TGR →</a>
-      <a href="./catalog.json">JSON</a>
+      <a href="./c4.html"><strong>C4 (MXFP4) 专题 →</strong></a>
+      <a href="./c8.html"><strong>C8 (MXFP8) 专题 →</strong></a>
+      <a href="https://github.com/Karryking3/Qwen_performance" target="_blank" rel="noopener">GitHub 仓库 ↗</a>
+      <a href="https://github.com/Karryking3/Qwen_performance/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">3 分钟归档指南 ↗</a>
+      <a href="./catalog.json">catalog.json</a>
     </nav>
   </header>
 
-  <section class="kpi-grid" aria-label="核心验收指标">
+  <section class="kpi-grid" aria-label="档案馆全局统计" id="global-kpis">
     <div class="kpi-card highlight">
-      <div class="label">官方 1P1D 饱和 RAW (131072→1, c=16)</div>
-      <div class="value">29,645.38</div>
-      <div class="sub">tok/s · 1.8020× H0 (+80.20%) · +23.21% vs B8</div>
+      <div class="label">已归档极限性能 Case</div>
+      <div class="value" id="stat-cases">—</div>
+      <div class="sub" id="stat-verified">加载 catalog.json 中…</div>
     </div>
     <div class="kpi-card perf">
-      <div class="label">目标门槛与耗时窗口</div>
-      <div class="value">70.74 s</div>
-      <div class="sub">16 请求 · 门槛 ≤ 70.82 s (29,613.10 tok/s)</div>
+      <div class="label">当前最高实测 RAW 吞吐</div>
+      <div class="value" id="stat-peak">—</div>
+      <div class="sub">tok/s · 无 profiler · Cache 0/0</div>
     </div>
     <div class="kpi-card">
-      <div class="label">SLO 平均 TTFT (rr=0.20)</div>
-      <div class="value">10.28 s</div>
-      <div class="sub">门槛 &lt; 15 s · min 5.01 s · 16/16 成功</div>
+      <div class="label">可复用算子与优化技法</div>
+      <div class="value" id="stat-techs">—</div>
+      <div class="sub">Direct-ELF / Triton / AscendC / Ops</div>
     </div>
     <div class="kpi-card">
-      <div class="label">精度与 Prefix Cache 隔离</div>
-      <div class="value">5/5 · 5/5</div>
-      <div class="sub">GSM8K / 128K NIAH · 内外命中 0.0 / 0.0</div>
+      <div class="label">淘汰与负向实验避坑录</div>
+      <div class="value" id="stat-graveyard">—</div>
+      <div class="sub" id="stat-prs">含上游模块化 PR 索引</div>
     </div>
   </section>
 
-  <section class="chart-panel" aria-label="官方 1P1D RAW 吞吐演进曲线">
-    <h2>官方 1P1D <code>ais_bench</code> RAW 吞吐演进（tok/s）</h2>
-    <p class="note">全部为无 <code>--profiler-config</code> 正式 1P1D Coordinator 实测（<code>131072→1, c=16, rr=0, --no-enable-prefix-caching</code>）。虚线为 <code>1.8× H0 = 29,613.10 tok/s</code> 目标线。</p>
-    <svg viewBox="0 0 880 265" role="img" aria-label="吞吐从 H0 16451 提升至 ALL19_DENSE 29645 tok/s">
-      <g stroke="currentColor" stroke-opacity="0.13" stroke-width="1">
-        <line x1="65" y1="215" x2="850" y2="215"/>
-        <line x1="65" y1="168" x2="850" y2="168"/>
-        <line x1="65" y1="121" x2="850" y2="121"/>
-        <line x1="65" y1="74" x2="850" y2="74"/>
-        <line x1="65" y1="27" x2="850" y2="27"/>
-      </g>
-      <g fill="currentColor" fill-opacity="0.55" font-size="11" font-family="ui-monospace,Consolas,monospace" text-anchor="end">
-        <text x="58" y="219">15k</text>
-        <text x="58" y="172">19k</text>
-        <text x="58" y="125">23k</text>
-        <text x="58" y="78">27k</text>
-        <text x="58" y="31">31k</text>
-      </g>
-      <line x1="65" y1="43.3" x2="850" y2="43.3" stroke="#8050a1" stroke-width="1.6" stroke-dasharray="6 5"/>
-      <text x="846" y="37" fill="#8050a1" font-size="11" font-family="ui-monospace,Consolas,monospace" text-anchor="end">1.8× Target · 29,613.10</text>
-      <g>
-        <rect x="88"  y="197.9" width="70" height="17.1" rx="4" fill="#6b7280" fill-opacity="0.55"/>
-        <rect x="198" y="108.5" width="70" height="106.5" rx="4" fill="#1b5c98" fill-opacity="0.78"/>
-        <rect x="308" y="53.2"  width="70" height="161.8" rx="4" fill="#1b5c98"/>
-        <rect x="418" y="45.9"  width="70" height="169.1" rx="4" fill="#a45b18" fill-opacity="0.85"/>
-        <rect x="528" y="44.4"  width="70" height="170.6" rx="4" fill="#a45b18"/>
-        <rect x="638" y="43.6"  width="70" height="171.4" rx="4" fill="#8050a1" fill-opacity="0.85"/>
-        <rect x="748" y="42.9"  width="70" height="172.1" rx="4" fill="#167567"/>
-      </g>
-      <g fill="currentColor" font-size="11" font-family="ui-monospace,Consolas,monospace" text-anchor="middle" font-weight="600">
-        <text x="123" y="191">16,452</text>
-        <text x="233" y="101">24,060</text>
-        <text x="343" y="47">28,770</text>
-        <text x="453" y="39">29,394</text>
-        <text x="563" y="25">29,519</text>
-        <text x="673" y="39">29,586</text>
-        <text x="783" y="25" fill="#167567">29,645 ✓</text>
-      </g>
-      <g fill="currentColor" fill-opacity="0.65" font-size="11" text-anchor="middle">
-        <text x="123" y="236">H0 历史</text>
-        <text x="233" y="236">B8 基线</text>
-        <text x="343" y="236">ALL14</text>
-        <text x="453" y="236">ALL17</text>
-        <text x="563" y="236">ALL17+M4</text>
-        <text x="673" y="236">ALL18</text>
-        <text x="783" y="236" font-weight="700">ALL19_DENSE</text>
-      </g>
-      <g fill="currentColor" fill-opacity="0.45" font-size="10" text-anchor="middle">
-        <text x="123" y="251">1.000×</text>
-        <text x="233" y="251">Union C8</text>
-        <text x="343" y="251">+19.58%</text>
-        <text x="453" y="251">clean</text>
-        <text x="563" y="251">GDN M4</text>
-        <text x="673" y="251">POOL8</text>
-        <text x="783" y="251">+23.21%</text>
-      </g>
-    </svg>
-  </section>
-
-  <div class="category-filters" role="group" aria-label="按分类筛选优化卡片">
-    <button type="button" data-category-filter="all" aria-pressed="true">全部 <small>0</small></button>
-    <button type="button" data-category-filter="performance" aria-pressed="false">性能总览 <small>0</small></button>
-    <button type="button" data-category-filter="kernel" aria-pressed="false">Direct-ELF C8 <small>0</small></button>
-    <button type="button" data-category-filter="ops" aria-pressed="false">ops-transformer <small>0</small></button>
-    <button type="button" data-category-filter="triton" aria-pressed="false">Triton 热路径 <small>0</small></button>
+  <div class="tab-bar" role="tablist" aria-label="视图切换">
+    <button type="button" data-view="cases" aria-pressed="true">🏆 归档排行榜</button>
+    <button type="button" data-view="techniques" aria-pressed="false">🧰 算子优化武器库</button>
+    <button type="button" data-view="graveyard" aria-pressed="false">🚧 淘汰实验避坑录</button>
   </div>
 
   <div class="filter">
     <label class="search-box">
-      <span>搜索模块、算子、环境变量或 PR 号</span>
-      <input id="search" type="search" placeholder="例如：27844、GDN、POOL8、PLE、Gate、Z2D、Indexer、TGR…" autocomplete="off">
+      <span>按模型、KV 类型、硬件、算子名、贡献者或避坑关键词搜索</span>
+      <input id="search" type="search" placeholder="例如：MXFP4、Ascend950DT、Direct-ELF、Triton、SHADOW_SLAB、Karryking3…" autocomplete="off">
     </label>
     <div id="count"></div>
-    <button type="button" id="clear-filters" hidden>重置筛选</button>
+    <button type="button" id="clear-filters" hidden>重置</button>
   </div>
 
-  <section id="items">
-    <h2 class="section-heading">模块化 PR 卡片 <small>按真实算子/模块逐个拆分，直达上游 Draft PR / GitCode MR</small></h2>
-
-    <article class="card" data-category="performance" data-search="端到端进展总览 验收记分牌 h0 b8 all19_dense 29645.38 raw slo ttft sha-256">
-      <div class="item-meta">
-        <span class="category-label">性能总览 · End-to-End</span>
-        <div class="tags"><span>1P1D RAW</span><span>W4A8C8</span><span>MXFP8</span><span>SLO</span></div>
-      </div>
-      <h3><a href="./pages/overview.html">端到端进展总览与最终验收记分牌（H0 → B8 → ALL19_DENSE）</a></h3>
-      <p>完整里程碑、SLO 时延、精度门禁、淘汰实验（<code>DUAL_WRITE</code> / <code>v8e_noksg</code> / <code>chunk11_f16</code> / <code>SPLIT_DIRECT</code>）与活跃产物 SHA-256。</p>
-      <div class="card-actions">
-        <a href="./pages/overview.html">打开总览报告 →</a>
-        <span class="gain-badge">+80.20% vs H0 / +23.21% vs B8</span>
-      </div>
-    </article>
-
-    <article class="card" data-category="kernel" data-search="27853 direct-elf union gbsa c8 shadow_slab mt44 v8d_noksg chunk11 kkvv-nz">
-      <div class="item-meta">
-        <span class="category-label">Direct-ELF C8 · vllm-ascend Draft PR #27853</span>
-        <div class="tags"><span>Union GBSA</span><span>MXFP8 C8</span><span>SHADOW_SLAB</span><span>MT=44</span></div>
-      </div>
-      <h3><a href="./pages/gbsa-direct-elf-c8.html">Direct-ELF Union GBSA C8 旁路与 SHADOW_SLAB 冲突消除</a></h3>
-      <p><code>models/qwen4_exp/q4_gbsa_kkvv_nz.py</code> + <code>models/qwen4_exp/qsa.py</code>：Stage 1/2/4 调度、<code>SHADOW_SLAB=1</code> 压平奇数层 Bank 冲突（<code>-100.18 ms/req</code>）、<code>MT=44</code> 零截断与 5 项双写/准入守卫。</p>
-      <div class="card-actions">
-        <a href="./pages/gbsa-direct-elf-c8.html">查看拆解 →</a>
-        <a class="pr-badge" href="https://github.com/vllm-project/vllm-ascend/pull/27853" target="_blank" rel="noopener">vllm-ascend #27853 (Draft) ↗</a>
-        <span class="gain-badge">≈ -150+ ms/req</span>
-      </div>
-    </article>
-
-    <article class="card" data-category="ops" data-search="ops-transformer tgr text_gated_residual p2-s3 pipelined gitcode mr 1">
-      <div class="item-meta">
-        <span class="category-label">ops-transformer · GitCode MR !1</span>
-        <div class="tags"><span>TGR</span><span>text_gated_residual</span><span>P2-S3</span><span>arch35</span></div>
-      </div>
-      <h3><a href="./pages/triton-and-tgr.html#tgr">TGR (mhc/text_gated_residual) P2-S3 Pipelined 融合</a></h3>
-      <p>本轮唯一修改 <code>ops-transformer</code> 源码的算子（14 个 Host/Kernel 文件）：<code>mtask=64</code> 核间均衡、<code>barrier/unitflag</code> 同步精简、<code>v0_combine</code> 流水线融合。</p>
-      <div class="card-actions">
-        <a href="./pages/triton-and-tgr.html#tgr">查看详情 →</a>
-        <a class="pr-badge" href="https://gitcode.com/Erkong/ops-transformer_9934/merge_requests/1" target="_blank" rel="noopener">ops-transformer_9934 !1 ↗</a>
-      </div>
-    </article>
-
-    <article class="card" data-category="triton" data-search="27844 split_qkv_rmsnorm_mrope q4_split_dense dense_w2 56核常驻 -11.54">
-      <div class="item-meta">
-        <span class="category-label">Triton · vllm-ascend Draft PR #27844</span>
-        <div class="tags"><span>Q4_SPLIT_DENSE</span><span>56 核常驻</span><span>bit_eq</span></div>
-      </div>
-      <h3><a href="./pages/triton-and-tgr.html#split-dense">split_qkv_rmsnorm_mrope 56 核常驻连续读（临门一脚）</a></h3>
-      <p><code>split_qkv_rmsnorm_mrope.py</code>：运行时 <code>N</code> + 权重复用 + 单次 8192 元素 BF16 连续读（<code>num_warps=2</code>），<code>198.34 → 132.77 µs/call</code>（逐位 <code>0.000e+00</code>）。</p>
-      <div class="card-actions">
-        <a href="./pages/triton-and-tgr.html#split-dense">查看 9 档对比 →</a>
-        <a class="pr-badge" href="https://github.com/vllm-project/vllm-ascend/pull/27844" target="_blank" rel="noopener">vllm-ascend #27844 (Draft) ↗</a>
-        <span class="gain-badge">-11.54 ms/req</span>
-      </div>
-    </article>
-
-    <article class="card" data-category="triton" data-search="27845 gdn fused_gdn_prepare q4_gdn_overwrite q4_gdn_m4 q4_gdn_rows">
-      <div class="item-meta">
-        <span class="category-label">Triton · vllm-ascend Draft PR #27845</span>
-        <div class="tags"><span>GDN</span><span>Q4_GDN_OVERWRITE</span><span>Q4_GDN_M4</span></div>
-      </div>
-      <h3><a href="./pages/triton-and-tgr.html#cluster">GDN Prepare 多行分块与全行覆写免清零</a></h3>
-      <p><code>fused_gdn_prepare.py</code> + <code>attention/gdn.py</code>：确认单预填充非 scatter 时跳过 <code>core_attn_out</code> 冗余清零（<code>56.94 → 42.72 ms</code>），叠 <code>M=4</code> 端到端 <code>+125.30 tok/s</code>。</p>
-      <div class="card-actions">
-        <a class="pr-badge" href="https://github.com/vllm-project/vllm-ascend/pull/27845" target="_blank" rel="noopener">vllm-ascend #27845 (Draft) ↗</a>
-        <span class="gain-badge">-14.22 ms · +125.3 tok/s</span>
-      </div>
-    </article>
-
-    <article class="card" data-category="triton" data-search="27846 qsa pool8 pack8 ring8 q4_pool8 q4_pack8">
-      <div class="item-meta">
-        <span class="category-label">Triton · vllm-ascend Draft PR #27846</span>
-        <div class="tags"><span>QSA</span><span>Q4_POOL8</span><span>Q4_PACK8</span></div>
-      </div>
-      <h3><a href="./pages/triton-and-tgr.html#cluster">QSA 历史压缩向量化（POOL8）与索引打包（PACK8）</a></h3>
-      <p><code>ops/triton/qwen4_exp/qsa.py</code>：前 32 组保环形历史读取，其余 2016 组按 8 组向量化，<code>Q4_POOL8=1</code> 端到端 <code>29,519.02 → 29,586.00 tok/s</code>。</p>
-      <div class="card-actions">
-        <a class="pr-badge" href="https://github.com/vllm-project/vllm-ascend/pull/27846" target="_blank" rel="noopener">vllm-ascend #27846 (Draft) ↗</a>
-        <span class="gain-badge">+66.98 tok/s</span>
-      </div>
-    </article>
-
-    <article class="card" data-category="triton" data-search="27847 indexer rope mrope qsa_rmsnorm_mrope q4_index_rows">
-      <div class="item-meta">
-        <span class="category-label">Triton · vllm-ascend Draft PR #27847</span>
-        <div class="tags"><span>Indexer RoPE</span><span>Q4_INDEX_ROWS=4</span></div>
-      </div>
-      <h3><a href="./pages/triton-and-tgr.html#cluster">Indexer RMSNorm mRoPE 4 行分块</a></h3>
-      <p><code>qsa_rmsnorm_mrope.py</code>：多行分块摊薄位置表读取，实测 <code>35.62 → 16.36 ms</code>（<code>2.18×</code>）。</p>
-      <div class="card-actions">
-        <a class="pr-badge" href="https://github.com/vllm-project/vllm-ascend/pull/27847" target="_blank" rel="noopener">vllm-ascend #27847 (Draft) ↗</a>
-        <span class="gain-badge">-19.26 ms</span>
-      </div>
-    </article>
-
-    <article class="card" data-category="triton" data-search="27850 ple lookup ple_lookup_quantized q4_lookup_rows">
-      <div class="item-meta">
-        <span class="category-label">Triton · vllm-ascend Draft PR #27850</span>
-        <div class="tags"><span>PLE</span><span>Q4_LOOKUP_ROWS=4</span></div>
-      </div>
-      <h3><a href="./pages/triton-and-tgr.html#cluster">量化 PLE 查表 4 行分块</a></h3>
-      <p><code>ple_lookup_quantized.py</code>：<code>_q4_ple_rows</code> 四行合并，实测 <code>27.82 → 17.08 ms</code>。</p>
-      <div class="card-actions">
-        <a class="pr-badge" href="https://github.com/vllm-project/vllm-ascend/pull/27850" target="_blank" rel="noopener">vllm-ascend #27850 (Draft) ↗</a>
-        <span class="gain-badge">-10.74 ms</span>
-      </div>
-    </article>
-
-    <article class="card" data-category="triton" data-search="27851 moe gate moe_gate_add q4_gate_rows">
-      <div class="item-meta">
-        <span class="category-label">Triton · vllm-ascend Draft PR #27851</span>
-        <div class="tags"><span>MoE Gate</span><span>Q4_GATE_ROWS=4</span></div>
-      </div>
-      <h3><a href="./pages/triton-and-tgr.html#cluster">MoE Gate Add 4 行分块</a></h3>
-      <p><code>moe_gate_add.py</code>：<code>_q4_gate_rows</code> 四行合并，实测 <code>31.50 → 24.33 ms</code>。</p>
-      <div class="card-actions">
-        <a class="pr-badge" href="https://github.com/vllm-project/vllm-ascend/pull/27851" target="_blank" rel="noopener">vllm-ascend #27851 (Draft) ↗</a>
-        <span class="gain-badge">-7.17 ms</span>
-      </div>
-    </article>
-
-    <article class="card" data-category="triton" data-search="27852 z2d q4_rms_z2d q4_z_pair rmsnorm sigmoid gate">
-      <div class="item-meta">
-        <span class="category-label">Triton · vllm-ascend Draft PR #27852</span>
-        <div class="tags"><span>Z2D</span><span>Q4_Z_PAIR=1</span></div>
-      </div>
-      <h3><a href="./pages/triton-and-tgr.html#cluster">RMSNorm + Sigmoid Gate 两行合并（Z2D）</a></h3>
-      <p><code>models/qwen4_exp/q4_rms_z2d.py</code>：<code>_q4_z_pair</code> 保留原 128 维归约顺序合并两行，实测 <code>41.07 → 36.06 ms</code>（<code>1.14×</code>）。</p>
-      <div class="card-actions">
-        <a class="pr-badge" href="https://github.com/vllm-project/vllm-ascend/pull/27852" target="_blank" rel="noopener">vllm-ascend #27852 (Draft) ↗</a>
-        <span class="gain-badge">-5.01 ms</span>
-      </div>
-    </article>
-  </section>
-
-  <section id="pr-index">
-    <h2 class="section-heading">真实代码 PR 总索引 <small>8 个 <code>vllm-project/vllm-ascend</code> Draft PR + 1 个 GitCode <code>ops-transformer_9934</code> MR</small></h2>
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr><th>仓库 / PR</th><th>分支</th><th>模块</th><th>实测收益</th></tr>
-        </thead>
-        <tbody>
-          <tr><td><a class="pr-badge" href="https://github.com/vllm-project/vllm-ascend/pull/27853" target="_blank" rel="noopener">vllm-ascend #27853 ↗</a></td><td><code>perf/q4-gbsa-direct-elf-c8</code></td><td>Direct-ELF Union GBSA C8 + SHADOW_SLAB</td><td>≈ <code>-150+ ms/req</code></td></tr>
-          <tr><td><a class="pr-badge" href="https://gitcode.com/Erkong/ops-transformer_9934/merge_requests/1" target="_blank" rel="noopener">ops-transformer_9934 !1 ↗</a></td><td><code>perf/q4-tgr-p2s3-pipelined</code></td><td>TGR (<code>mhc/text_gated_residual</code>) P2-S3</td><td>唯一 ops-transformer 改动</td></tr>
-          <tr><td><a class="pr-badge" href="https://github.com/vllm-project/vllm-ascend/pull/27844" target="_blank" rel="noopener">vllm-ascend #27844 ↗</a></td><td><code>perf/q4-split-qkv-dense</code></td><td><code>Q4_SPLIT_DENSE=1</code> 56 核常驻连续读</td><td><code>-11.54 ms/req</code> (bit_eq)</td></tr>
-          <tr><td><a class="pr-badge" href="https://github.com/vllm-project/vllm-ascend/pull/27845" target="_blank" rel="noopener">vllm-ascend #27845 ↗</a></td><td><code>perf/q4-gdn-prepare-overwrite</code></td><td>GDN Prepare 免清零 + <code>M=4</code></td><td><code>-14.22 ms</code> · <code>+125.3 tok/s</code></td></tr>
-          <tr><td><a class="pr-badge" href="https://github.com/vllm-project/vllm-ascend/pull/27846" target="_blank" rel="noopener">vllm-ascend #27846 ↗</a></td><td><code>perf/q4-qsa-pool8-pack8</code></td><td>QSA <code>POOL8</code> + <code>PACK8</code></td><td><code>+66.98 tok/s</code></td></tr>
-          <tr><td><a class="pr-badge" href="https://github.com/vllm-project/vllm-ascend/pull/27847" target="_blank" rel="noopener">vllm-ascend #27847 ↗</a></td><td><code>perf/q4-indexer-rope-rows4</code></td><td>Indexer RoPE <code>Q4_INDEX_ROWS=4</code></td><td><code>-19.26 ms</code> (2.18×)</td></tr>
-          <tr><td><a class="pr-badge" href="https://github.com/vllm-project/vllm-ascend/pull/27850" target="_blank" rel="noopener">vllm-ascend #27850 ↗</a></td><td><code>perf/q4-ple-lookup-rows4</code></td><td>PLE 量化查表 <code>Q4_LOOKUP_ROWS=4</code></td><td><code>-10.74 ms</code></td></tr>
-          <tr><td><a class="pr-badge" href="https://github.com/vllm-project/vllm-ascend/pull/27851" target="_blank" rel="noopener">vllm-ascend #27851 ↗</a></td><td><code>perf/q4-moe-gate-rows4</code></td><td>MoE Gate Add <code>Q4_GATE_ROWS=4</code></td><td><code>-7.17 ms</code></td></tr>
-          <tr><td><a class="pr-badge" href="https://github.com/vllm-project/vllm-ascend/pull/27852" target="_blank" rel="noopener">vllm-ascend #27852 ↗</a></td><td><code>perf/q4-z2d-pair</code></td><td>Z2D <code>Q4_Z_PAIR=1</code> 两行合并</td><td><code>-5.01 ms</code> (1.14×)</td></tr>
-        </tbody>
-      </table>
-    </div>
-  </section>
-
-  <div class="callout warn">
-    <strong>透明口径说明：</strong>① 量化口径全程为 <strong>W4A8C8（MXFP8）</strong>，未降至 C4；② <code>+80.20%（1.802×）</code> 为相对历史基线 <code>H0</code>（16,451.72 tok/s），相对已接入原厂 Union GBSA C8 的现场起点 <code>B8</code>（24,060.31 tok/s）净提升为 <strong>+23.21%</strong>；③ 所有 <code>vllm-ascend</code> PR 均从本地 <code>fix/qwen4-bf16-slot-alignment (006c1d288)</code> 逐模块独立提取为 Draft PR，伴生脚本与 <code>.asc</code>/<code>.patch</code> 归档于 <a href="https://github.com/Karryking3/Qwen_performance" target="_blank" rel="noopener">Karryking3/Qwen_performance</a>。
-  </div>
-
-  <p id="empty" hidden>没有匹配的优化项，试试其他关键字或点击“重置筛选”。</p>
+  <section id="panel-cases" class="case-grid" aria-label="归档排行榜"></section>
+  <section id="panel-techniques" class="case-grid" aria-label="算子优化武器库" hidden></section>
+  <section id="panel-graveyard" class="case-grid" aria-label="淘汰实验避坑录" hidden></section>
 </main>
+
 <footer>
   <div class="foot-inner">
-    <span>Qwen4-35B-A3B · 128K Pure-P Performance · Ascend950DT (CANN 9.3.0.P253)</span>
-    <span>页面风格参考 code-explainers · 所有脚本与路径均已脱敏，不含二进制与内网凭证</span>
+    <span>Qwen Extreme Performance Archive · Data-driven by <code>catalog.json</code></span>
+    <span><a href="https://github.com/Karryking3/Qwen_performance/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">提交新 Case 归档 →</a></span>
   </div>
 </footer>
+
 <script>
-const search = document.getElementById('search');
-const cards = [...document.querySelectorAll('#items article.card')];
-const buttons = [...document.querySelectorAll('[data-category-filter]')];
-const allowed = buttons.map(b => b.dataset.categoryFilter);
-let category = 'all';
+(function () {
+  let state = { view: 'cases', query: '', data: null };
 
-for (const b of buttons) {
-  const key = b.dataset.categoryFilter;
-  b.querySelector('small').textContent = cards.filter(c => key === 'all' || c.dataset.category === key).length;
-}
+  const els = {
+    cases: document.getElementById('panel-cases'),
+    techniques: document.getElementById('panel-techniques'),
+    graveyard: document.getElementById('panel-graveyard'),
+    search: document.getElementById('search'),
+    count: document.getElementById('count'),
+    clear: document.getElementById('clear-filters'),
+  };
 
-function applyFilter(sync = true) {
-  const q = search.value.trim().toLowerCase();
-  let shown = 0;
-  for (const c of cards) {
-    const okCat = category === 'all' || c.dataset.category === category;
-    const okQ = !q || (c.dataset.search + ' ' + c.textContent).toLowerCase().includes(q);
-    c.hidden = !(okCat && okQ);
-    if (!c.hidden) shown++;
+  function esc(s) {
+    return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   }
-  document.getElementById('count').textContent = `${shown} / ${cards.length} 个模块`;
-  document.getElementById('items').hidden = !shown;
-  document.getElementById('empty').hidden = Boolean(shown);
-  document.getElementById('clear-filters').hidden = category === 'all' && !q;
-  buttons.forEach(b => b.setAttribute('aria-pressed', String(b.dataset.categoryFilter === category)));
-  if (sync) {
-    const url = new URL(location.href);
-    if (category === 'all') url.searchParams.delete('category'); else url.searchParams.set('category', category);
-    if (q) url.searchParams.set('q', search.value.trim()); else url.searchParams.delete('q');
-    try { history.replaceState(null, '', url); } catch {}
+
+  function fmtNum(n) {
+    return typeof n === 'number' ? n.toLocaleString('en-US', { maximumFractionDigits: 2 }) : esc(n);
   }
-}
 
-function restore() {
-  const sp = new URL(location.href).searchParams;
-  category = allowed.includes(sp.get('category')) ? sp.get('category') : 'all';
-  search.value = sp.get('q') || '';
-  applyFilter(false);
-}
+  function renderCases(list) {
+    if (!list.length) {
+      els.cases.innerHTML = '<div class="empty-state">未找到匹配的归档 Case。</div>';
+      return;
+    }
+    els.cases.innerHTML = list.map((c, idx) => {
+      const m = c.metrics || {};
+      const repoUrl = `https://github.com/Karryking3/Qwen_performance/tree/main/${c.repo_path}`;
+      const reportLink = c.report_page
+        ? `<a href="${esc(c.report_page)}"><strong>打开专题报告 →</strong></a>`
+        : `<a href="${esc(repoUrl)}" target="_blank" rel="noopener"><strong>查看归档目录 ↗</strong></a>`;
+      return `
+        <article class="card">
+          <div class="item-meta">
+            <span class="category-label">#${idx + 1} · ${esc(c.model)} · ${esc(c.kv_type)}</span>
+            <div class="tags">
+              <span class="status-pill">${esc(c.status)}</span>
+              <span>${esc(c.hardware)}</span>
+              <span>${esc(c.scenario)}</span>
+              <span>@${esc((c.authors || []).join(', '))}</span>
+            </div>
+          </div>
+          <h3>${esc(c.title)}</h3>
+          <p>${esc(c.summary)}</p>
+          <div class="case-metrics">
+            <div><div class="m-label">实测 RAW 吞吐</div><div class="m-val">${fmtNum(m.achieved_raw_tps)} tok/s</div></div>
+            <div><div class="m-label">相对 ${esc(m.baseline_label)} 加速</div><div class="m-val">${esc(m.speedup_vs_baseline)}×</div></div>
+            <div><div class="m-label">SLO 时延</div><div class="m-val">${esc(m.slo_summary || '—')}</div></div>
+            <div><div class="m-label">精度与缓存隔离</div><div class="m-val">${esc(m.accuracy)}</div></div>
+          </div>
+          <div class="card-actions">
+            ${reportLink}
+            <a class="pr-badge" href="${esc(repoUrl)}" target="_blank" rel="noopener">源码与补丁目录 ↗</a>
+            <span class="gain-badge">${c.techniques_count} 项优化技法 · ${esc(c.date)}</span>
+          </div>
+        </article>`;
+    }).join('');
+  }
 
-search.addEventListener('input', () => applyFilter());
-buttons.forEach(b => b.addEventListener('click', () => { category = b.dataset.categoryFilter; applyFilter(); }));
-document.getElementById('clear-filters').addEventListener('click', () => {
-  category = 'all'; search.value = ''; applyFilter(); search.focus();
-});
-window.addEventListener('popstate', restore);
-restore();
+  function renderTechniques(list) {
+    if (!list.length) {
+      els.techniques.innerHTML = '<div class="empty-state">未找到匹配的算子优化技法。</div>';
+      return;
+    }
+    els.techniques.innerHTML = list.map(t => {
+      const ghUrl = `https://github.com/Karryking3/Qwen_performance/tree/main/${t.path}`;
+      return `
+        <article class="card">
+          <div class="item-meta">
+            <span class="category-label">${esc(t.category.toUpperCase())} · ${esc(t.model)} (${esc(t.kv_type)})</span>
+            <div class="tags"><span>${esc(t.hardware)}</span></div>
+          </div>
+          <h3>${esc(t.name)}</h3>
+          <p>${esc(t.summary)}</p>
+          <div class="card-actions">
+            <a href="${esc(ghUrl)}" target="_blank" rel="noopener">查看实现与补丁 ↗</a>
+            ${t.report_page ? `<a class="pr-badge" href="${esc(t.report_page)}">所属专题报告 →</a>` : ''}
+            ${t.gain ? `<span class="gain-badge">${esc(t.gain)}</span>` : ''}
+          </div>
+        </article>`;
+    }).join('');
+  }
+
+  function renderGraveyard(list) {
+    if (!list.length) {
+      els.graveyard.innerHTML = '<div class="empty-state">未找到匹配的淘汰/负向实验记录。</div>';
+      return;
+    }
+    els.graveyard.innerHTML = list.map(g => `
+      <article class="card graveyard-card">
+        <div class="item-meta">
+          <span class="category-label">避坑记录 · ${esc(g.model)} (${esc(g.kv_type)})</span>
+          <div class="tags"><span>${esc(g.case_id)}</span></div>
+        </div>
+        <h3>${esc(g.name)}</h3>
+        <p><strong>根因：</strong>${esc(g.reason)}</p>
+        <div class="card-actions">
+          ${g.impact ? `<span class="gain-badge">影响：${esc(g.impact)}</span>` : ''}
+        </div>
+      </article>`).join('');
+  }
+
+  function updateView() {
+    if (!state.data) return;
+    const q = state.query.trim().toLowerCase();
+    const match = obj => !q || JSON.stringify(obj).toLowerCase().includes(q);
+
+    const cases = (state.data.cases_list || []).filter(match);
+    const techs = (state.data.techniques || []).filter(match);
+    const grave = (state.data.graveyard || []).filter(match);
+
+    renderCases(cases);
+    renderTechniques(techs);
+    renderGraveyard(grave);
+
+    els.cases.hidden = state.view !== 'cases';
+    els.techniques.hidden = state.view !== 'techniques';
+    els.graveyard.hidden = state.view !== 'graveyard';
+
+    const activeCount = state.view === 'cases' ? cases.length : state.view === 'techniques' ? techs.length : grave.length;
+    els.count.textContent = `当前显示 ${activeCount} 条`;
+    els.clear.hidden = !q;
+  }
+
+  document.querySelectorAll('.tab-bar button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.view = btn.dataset.view;
+      document.querySelectorAll('.tab-bar button').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+      updateView();
+    });
+  });
+
+  els.search.addEventListener('input', e => { state.query = e.target.value; updateView(); });
+  els.clear.addEventListener('click', () => { state.query = ''; els.search.value = ''; updateView(); });
+
+  fetch('./catalog.json')
+    .then(r => r.json())
+    .then(data => {
+      state.data = data;
+      const s = data.stats || {};
+      document.getElementById('stat-cases').textContent = s.total_cases ?? 0;
+      document.getElementById('stat-verified').textContent = `${s.verified_cases ?? 0} 个已验收 · ${s.total_contributors ?? 0} 位贡献者`;
+      document.getElementById('stat-peak').textContent = fmtNum(s.peak_raw_tps ?? 0);
+      document.getElementById('stat-techs').textContent = s.total_techniques ?? 0;
+      document.getElementById('stat-graveyard').textContent = s.total_abandoned_records ?? 0;
+      document.getElementById('stat-prs').textContent = `已关联 ${s.total_upstream_prs ?? 0} 个上游 PR / MR`;
+      updateView();
+    })
+    .catch(() => {
+      els.cases.innerHTML = '<div class="empty-state">无法加载 <code>catalog.json</code>（如在本地直接打开，请使用 <code>python3 -m http.server</code> 预览）。</div>';
+    });
+})();
 </script>
 </body>
 </html>
